@@ -24,8 +24,8 @@
     "ncu-backend": "ncu-backend（NCU 後端）",
     "stats-ai": "stats-ai（統計 AI）"
   },
-  "ignore": [],
-  "ignore_images": ["twmc:*"],
+  "ignore": ["*_*"],
+  "ignore_images": [],
   "ignore_domains": ["www.chijiun.com"],
   "systemd": [
     "devspace.service",

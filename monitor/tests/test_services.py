@@ -430,7 +430,11 @@ class InventoryTest(unittest.TestCase):
     def test_repo_config_is_valid(self):
         cfg = inv.load_config(os.path.join(ROOT, "services.json"))
         self.assertIn("devspace.service", cfg["systemd"])
-        self.assertEqual(cfg["ignore_images"], ["twmc:*"])
+        # twmc-live-* 要被監控，隨機名稱（形容詞_人名）的排程容器不要
+        self.assertEqual(cfg["ignore_images"], [])
+        self.assertTrue(inv.ignored("peaceful_perlman", cfg["ignore"]))
+        self.assertFalse(inv.ignored("twmc-live-night", cfg["ignore"]))
+        self.assertFalse(inv.ignored("mvdis-watch-api-1", cfg["ignore"]))
         self.assertEqual(inv.describe(cfg, "ncu-backend")[0], "NCU 後端")
 
     def test_corrupt_state_becomes_baseline(self):

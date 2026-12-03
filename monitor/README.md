@@ -133,7 +133,7 @@ Kuma 本身無法加自訂連結，所以「從 Kuma 回到總覽頁」只能靠
   },
   "projects": { "mvdis-watch": "mvdis-watch（監理站監看）" },
   "ignore": ["tmp-*"],
-  "ignore_images": ["twmc:*"],
+  "ignore_images": [],
   "ignore_domains": ["www.chijiun.com"],
   "systemd": ["devspace.service"],
   "extra_urls": [{ "name": "mvdis 對外網址", "url": "https://mvdis.chijiun.com/" }]
@@ -143,7 +143,7 @@ Kuma 本身無法加自訂連結，所以「從 Kuma 回到總覽頁」只能靠
 - `names`：容器名稱、systemd 單元名稱或網域 → 白話名稱（字串，或 `title`＋`desc`）。沒寫的直接顯示原本的名稱。
 - `projects`：compose 專案 → 總覽頁的分組標題。
 - `ignore`：不要盤點的容器或 systemd 服務（可用 `*` 萬用字元）。被忽略的不顯示、不通知。
-- `ignore_images`：依**映像名稱**不盤點的容器（`fnmatch` 萬用字元，比對去掉 `@sha256:…` digest 後的映像，例如 `twmc:latest`）。效果和 `ignore` 完全一樣：不列入清單、不標新發現、不進每日摘要、不通知。用在名稱每次都不一樣的容器，例如排程用 `docker run --rm` 啟動的隨機名稱容器（`ignore` 比對名稱，排除不了它們）。目前放了 `twmc:*`：A1 的 tw-market-collector 排程（`deploy/run_daily.sh`，預設映像 `twmc:latest`）每天啟動幾分鐘就結束的容器；萬一它卡住超過 15 分鐘，也不會被當成「新服務」通知。注意 `twmc:*` 只比對有標籤的寫法，映像若寫成不含標籤的 `twmc` 要另外加 `twmc`。欄位不存在或型別不對時當成空的；已經被盤點過、之後才被忽略的容器，會照「消失」規則處理（和 `ignore` 相同）。
+- `ignore_images`：依**映像名稱**不盤點的容器（`fnmatch` 萬用字元，比對去掉 `@sha256:…` digest 後的映像，例如 `twmc:latest`）。效果和 `ignore` 完全一樣：不列入清單、不標新發現、不進每日摘要、不通知。用在名稱每次都不一樣、但映像固定的容器。目前**沒有使用**：twmc 的固定名稱容器（`twmc-live-day`、`twmc-live-night`）要納入監控，而它們和排程用 `docker run --rm` 啟動的隨機名稱容器共用 `twmc:latest`，所以不能依映像排除；改用 `ignore` 的 `*_*`（Docker 自動產生的隨機名稱是「形容詞_人名」，一定含底線；本站所有固定名稱都用連字號）。副作用：日後任何名稱含底線的容器（例如 compose v1 的 `專案_服務_1`）也會被排除，需要時改成更精確的寫法。注意 `twmc:*` 這類寫法只比對有標籤的映像，不含標籤的 `twmc` 要另外加。欄位不存在或型別不對時當成空的；已經被盤點過、之後才被忽略的容器，會照「消失」規則處理（和 `ignore` 相同）。
 - `ignore_domains`：仍然列出，但不做外部檢查。目前放了 `www.chijiun.com`：Caddyfile 有這個站點，但 DNS 沒有這筆記錄（2026-11-17 從小主機實測查不到），不忽略的話會一直報異常；補上 DNS 之後把它拿掉即可。
 - `systemd`：額外要關注的 systemd 服務（自動發現沒抓到的，例如 oneshot 或套件裝的）。
 - `extra_urls`：VM 上看不到網域的服務（例如經 Cloudflare Tunnel 對外、主機名設定在 Cloudflare 那邊的），在這裡補上要從外面檢查的網址；只接受 `https://`，判斷標準與網域檢查相同（HTTP < 500 算活著）。
