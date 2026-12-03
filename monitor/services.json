@@ -12,7 +12,12 @@
     "mvdis-watch-replay-1": { "title": "mvdis 重播", "desc": "" },
     "mvdis-watch-postgres-1": { "title": "mvdis 資料庫（PostgreSQL）", "desc": "" },
     "mvdis-watch-localstack-1": { "title": "mvdis 的 LocalStack", "desc": "在本機模擬 AWS 服務" },
-    "devspace.service": { "title": "DevSpace", "desc": "dev.chijiun.com 背後的服務（systemd）" }
+    "devspace.service": { "title": "DevSpace", "desc": "dev.chijiun.com 背後的服務（systemd）" },
+    "celo-faucet.service": { "title": "Celo faucet 每日領取", "desc": "領取 Celo Sepolia 測試幣（systemd 排程，一次性工作）" },
+    "celo-faucet-watchdog.service": { "title": "Celo faucet 完成檢查", "desc": "檢查每日 Celo faucet 是否完成（systemd 排程，一次性工作）" },
+    "google-sepolia-claim.service": { "title": "Google faucet 領取 Sepolia ETH", "desc": "領取 Google Faucet 的 Ethereum Sepolia ETH（systemd 排程，一次性工作）" },
+    "ethereum-sepolia-sweep.service": { "title": "Ethereum Sepolia 歸集", "desc": "把 Ethereum Sepolia 的原生 ETH 歸集到衍生帳號 index 0（systemd 排程，一次性工作）" },
+    "faucet-auth-watchdog.service": { "title": "faucet 憑證檢查", "desc": "檢查 faucet 憑證是否需要更新（systemd 排程，一次性工作）" }
   },
   "projects": {
     "mvdis-watch": "mvdis-watch（監理站監看）",
@@ -21,7 +26,14 @@
   },
   "ignore": [],
   "ignore_domains": ["www.chijiun.com"],
-  "systemd": ["devspace.service", "faucet-auth-watchdog.service"],
+  "systemd": [
+    "devspace.service",
+    "faucet-auth-watchdog.service",
+    "celo-faucet.service",
+    "celo-faucet-watchdog.service",
+    "google-sepolia-claim.service",
+    "ethereum-sepolia-sweep.service"
+  ],
   "extra_urls": [
     { "name": "mvdis 對外網址", "url": "https://mvdis.chijiun.com/" }
   ]
