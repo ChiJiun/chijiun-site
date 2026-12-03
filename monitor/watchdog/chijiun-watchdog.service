@@ -20,3 +20,6 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 MemoryMax=100M
+# 最後保底：程式本身有整體期限（拉清單 20 秒、外部檢查合計 25 秒），萬一還是卡住，55 秒就砍掉，
+# 讓 timer 下一分鐘照常觸發（oneshot 預設沒有期限，卡住會讓 timer 永遠不再觸發）。
+TimeoutStartSec=55

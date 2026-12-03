@@ -23,6 +23,11 @@ def load(name, path):
 
 inv = load("service_inventory", "bin/service-inventory.py")
 wd = load("watchdog", "watchdog/watchdog.py")
+# 流程測試會替換這些函式；先記下原本的，測試結束時還原，其他測試才能測真的實作
+PATCHED = ("STATE_DIR", "STATE_FILE", "HEARTBEAT_HOUR", "fetch_services_raw", "check", "check_alive",
+           "send_telegram", "host_stats", "TIMEOUT", "CHECKS_DEADLINE", "SVC_KEY", "SVC_KNOWN_HOSTS")
+ORIGINAL = {k: getattr(wd, k) for k in PATCHED}
+REAL_TIME = wd.time.time
 
 FAKE_HASH = "$2a$14$abcdefghijklmnopqrstuuJ8dC1F0eXAMPLEhashEXAMPLEhashEXAMPLE"
 CADDYFILE = """
@@ -129,16 +134,141 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(out["digest"]["added"], [])
         self.assertEqual(out["summary"]["new"], 0)
 
-    def test_new_then_not_new_after_7_days(self):
+    def test_new_needs_15_minutes_then_not_new_after_7_days(self):
         state = {}
         build(T0, state, [container("a")])
-        out = build(T0 + 60, state, [container("a"), container("zz")])
+        for i in range(1, 16):                           # 第 1～15 次看到（0～14 分鐘）：還沒確認
+            out = build(T0 + 60 * i, state, [container("a"), container("zz")])
+            self.assertFalse(out["containers"][1]["new"], i)
+            self.assertEqual(out["digest"]["added"], [])
+            self.assertEqual(out["summary"]["new"], 0)
+        out = build(T0 + 60 * 16, state, [container("a"), container("zz")])   # 連續存在 15 分鐘：確認
         zz = out["containers"][1]
         self.assertTrue(zz["new"] and not zz["baseline"])
         self.assertEqual([x["name"] for x in out["digest"]["added"]], ["zz"])
+        self.assertEqual(zz["first_seen"], T0 + 60)
         out = build(T0 + 8 * 86400, state, [container("a"), container("zz")])
         self.assertFalse(out["containers"][1]["new"])
         self.assertEqual(out["digest"]["added"], [])
+
+    def test_short_lived_never_new(self):
+        """B3：只出現 1～2 次就消失的（docker run --rm 之類）不能標新發現，也不進摘要。"""
+        for runs in (1, 2):
+            state = {}
+            build(T0, state, [container("a")])
+            t = T0
+            for _ in range(runs):
+                t += 60
+                out = build(t, state, [container("a"), container("tmp")])
+                self.assertFalse(any(c["new"] for c in out["containers"]))
+            for _ in range(5):
+                t += 60
+                out = build(t, state, [container("a")])
+            self.assertEqual(out["digest"], {"window_hours": 24, "added": [], "removed": []})
+            self.assertNotIn("container:tmp", state["items"])        # 沒確認過的直接忘掉
+            self.assertEqual(state["events"], [])
+
+    def test_new_needs_consecutive_runs(self):
+        state = {}
+        build(T0, state, [container("a")])
+        # 每 10 分鐘中斷一次：累計早就超過 15 分鐘，但從沒「連續」15 分鐘
+        t = T0
+        for _ in range(4):
+            for _ in range(10):
+                t += 60
+                out = build(t, state, [container("a"), container("x")])
+                self.assertEqual(out["summary"]["new"], 0)
+            t += 60
+            build(t, state, [container("a")])
+        for _ in range(16):
+            t += 60
+            out = build(t, state, [container("a"), container("x")])
+        self.assertEqual(out["summary"]["new"], 1)
+
+    def test_twmc_random_name_containers_never_new(self):
+        """實際案例：A1 排程每天用 docker run --rm 啟動隨機名稱的 twmc 容器。
+        2026-11 狀態檔紀錄的「最後看到－第一次看到」是 0、60、61、121、122、182、183、303 秒，
+        過去會觸發「發現新服務」。重播這些存活時間：都不能標新發現、不進摘要、不留紀錄。"""
+        state = {}
+        build(T0, state, [container("a")])
+        t = T0
+        spans = [0, 60, 61, 121, 122, 182, 183, 303, 600]      # 再多一個 10 分鐘的，留安全餘量
+        for n, span in enumerate(spans):
+            name = f"random_name_{n}"
+            for k in range(span // 60 + 1):                       # 每分鐘盤點一次，存活期間都看得到
+                t += 60
+                out = build(t, state, [container("a"), container(name, image="twmc:latest", restart="no")])
+                self.assertEqual(out["summary"]["new"], 0, (name, k))
+            for _ in range(4):
+                t += 60
+                out = build(t, state, [container("a")])
+        self.assertEqual(out["digest"], {"window_hours": 24, "added": [], "removed": []})
+        self.assertEqual(sorted(state["items"]), ["container:a"])
+        self.assertEqual(state["events"], [])
+        # 存在超過門檻的照樣是新服務（例如真的新部署的常駐容器）
+        for _ in range(17):
+            t += 60
+            out = build(t, state, [container("a"), container("real-new")])
+        self.assertEqual([c["name"] for c in out["containers"] if c["new"]], ["real-new"])
+
+    def test_baseline_per_kind_when_docker_down_first(self):
+        """B4：第一次讀不到 Docker，下一次恢復時既有容器要當成基準，不是新服務。"""
+        state = {}
+        unit = {"name": "devspace.service", "load": "loaded", "active": "active", "sub": "running",
+                "enabled": "enabled", "restart_count": 0, "started_at": T0}
+        out = inv.build(T0, CFG, state, None, "docker ps 失敗", [{"name": "a.example.com"}], None, [unit])
+        self.assertNotIn("container", state["baseline_kinds"])
+        self.assertIn("systemd", state["baseline_kinds"])
+        for i in (1, 2, 3, 4):
+            out = build(T0 + 60 * i, state, [container("a"), container("b")], [{"name": "a.example.com"}], [unit])
+            self.assertTrue(all(c["baseline"] and not c["new"] for c in out["containers"]))
+            self.assertEqual(out["digest"]["added"], [])
+        out = build(T0 + 300, state, [container("a"), container("b"), container("c")], [{"name": "a.example.com"}], [unit])
+        for _ in range(16):
+            out = build(out["updated"] + 60, state, [container("a"), container("b"), container("c")],
+                        [{"name": "a.example.com"}], [unit])
+        self.assertEqual([c["name"] for c in out["containers"] if c["new"]], ["c"])   # 之後才出現的照樣是新發現
+
+    def test_baseline_per_kind_caddy_and_systemd_down_first(self):
+        state = {}
+        inv.build(T0, CFG, state, [container("a")], None, None, "讀不到 Caddyfile", None, "systemctl show 失敗")
+        self.assertEqual(sorted(state["baseline_kinds"]), ["container"])
+        unit = {"name": "x.service", "load": "loaded", "active": "active", "sub": "running",
+                "enabled": "enabled", "restart_count": 0, "started_at": T0}
+        for i in (1, 2, 3, 4):
+            out = build(T0 + 60 * i, state, [container("a")], [{"name": "a.example.com"}], [unit])
+            self.assertEqual(out["summary"]["new"], 0)
+            self.assertEqual(out["digest"]["added"], [])
+
+    def test_legacy_state_migration(self):
+        """A1 線上的舊格式狀態檔（有 baseline_at、沒有 baseline_kinds／confirmed）遷移後：
+        既有項目不變成新發現、已是新發現的維持、已消失的仍是消失。"""
+        bt = T0 - 5 * 86400
+        legacy = {"version": 1, "baseline_at": bt, "items": {
+            "container:old": {"first_seen": bt, "baseline": True, "missing": 0, "last_seen": T0 - 60, "streak": 0,
+                              "restarts": 0, "inc_times": []},
+            "container:fresh-1": {"first_seen": bt + 3600, "baseline": False, "missing": 0, "last_seen": T0 - 60,
+                                  "streak": 0, "restarts": 0, "inc_times": []},
+            "container:gone": {"first_seen": bt, "baseline": True, "missing": 3, "last_seen": bt + 100,
+                               "gone_since": bt + 300},
+            "systemd:devspace.service": {"first_seen": bt, "baseline": True, "missing": 0, "last_seen": T0 - 60},
+            "domain:chijiun.com": {"first_seen": bt, "baseline": True, "missing": 0, "last_seen": T0 - 60},
+        }, "events": [{"t": bt + 3600, "type": "added", "kind": "container", "name": "fresh-1"}]}
+        state = json.loads(json.dumps(legacy))
+        unit = {"name": "devspace.service", "load": "loaded", "active": "active", "sub": "running",
+                "enabled": "enabled", "restart_count": 0, "started_at": T0}
+        out = build(T0, state, [container("old"), container("fresh-1")], [{"name": "chijiun.com"}], [unit])
+        self.assertEqual(state["baseline_kinds"], {"container": bt, "systemd": bt, "domain": bt})
+        self.assertEqual([c["name"] for c in out["containers"] if c["new"]], ["fresh-1"])
+        self.assertFalse(out["systemd"][0]["new"] or out["domains"][0]["new"])
+        self.assertEqual(out["summary"]["new"], 1)
+        self.assertEqual(len(state["events"]), 1)                      # 沒有新增任何事件
+        self.assertEqual(out["baseline_at"], bt)
+        self.assertTrue(state["items"]["container:gone"]["gone_since"])
+        # 再跑一次（已是新格式）結果相同
+        out = build(T0 + 60, state, [container("old"), container("fresh-1")], [{"name": "chijiun.com"}], [unit])
+        self.assertEqual(out["summary"]["new"], 1)
+        self.assertEqual(len(state["events"]), 1)
 
     def test_gone_needs_three_runs_and_return_is_not_new(self):
         state = {}
@@ -160,6 +290,25 @@ class InventoryTest(unittest.TestCase):
         out = build(T0 + 120, state, [container("a")])
         self.assertEqual(out["digest"]["removed"], [])
         self.assertFalse(out["containers"][0]["new"])
+
+    def test_systemd_unavailable_is_none_not_empty(self):
+        """N10：systemctl 失敗時回傳 None，不是空清單；不會被當成服務消失。"""
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "x.service"), "w").close()
+            units, err = inv.collect_systemd({"systemd": []}, d, show=lambda u: None)
+            self.assertIsNone(units)
+            self.assertTrue(err)
+            units, err = inv.collect_systemd({"systemd": []}, os.path.join(d, "nope"))
+            self.assertIsNone(units)
+        state = {}
+        unit = {"name": "x.service", "load": "loaded", "active": "active", "sub": "running",
+                "enabled": "enabled", "restart_count": 0, "started_at": T0}
+        build(T0, state, [], units=[unit])
+        for i in (1, 2, 3, 4):
+            out = inv.build(T0 + 60 * i, CFG, state, [], None, [], None, None, "systemctl show 失敗")
+        self.assertEqual(out["problems"][0]["name"], "systemd")
+        self.assertEqual(state["events"], [])
+        self.assertEqual(state["items"]["systemd:x.service"]["missing"], 0)
 
     def test_transient_container_not_in_digest(self):
         state = {}
@@ -329,6 +478,9 @@ class WatchdogFlowTest(unittest.TestCase):
             os.uname = lambda: type("U", (), {"nodename": "test"})()
 
     def tearDown(self):
+        for k, v in ORIGINAL.items():
+            setattr(wd, k, v)
+        wd.time.time = REAL_TIME
         self.dir.cleanup()
 
     def tick(self, containers, domains=(), **kw):
@@ -419,6 +571,103 @@ class WatchdogFlowTest(unittest.TestCase):
         self.tick([], domains=doms[:1])                             # 網域從清單移除
         self.assertIn("停止檢查", self.sent[1])
 
+    def assert_static_ran(self, st):
+        self.assertEqual([c["name"] for c in st["checks"]][:5], [c[0] for c in wd.CHECKS])
+        self.assertTrue(os.path.exists(wd.STATE_FILE))
+
+    def test_bad_inventory_does_not_stop_watchdog(self):
+        """B1：清單格式錯誤（型別不對、巢狀太深）時，寫死的檢查照跑、state 與 status 照存，並當成拉不到清單。"""
+        deep = b'{"updated":%d,"containers":' + b"[" * 200_000 + b"]" * 200_000 + b"}"
+        bads = [lambda t: json.dumps({"updated": t, "containers": 5}).encode(),
+                lambda t: json.dumps({"updated": t, "digest": {"added": 5}}).encode(),
+                lambda t: json.dumps({"updated": t, "problems": True}).encode(),
+                lambda t: json.dumps({"updated": t, "extra_checks": "x", "domains": {"a": 1}, "systemd": 3}).encode(),
+                lambda t: deep % t,
+                lambda t: b'{"updated": true}']
+        for make in bads:
+            self.clock[0] += 60
+            self.raw = make(self.clock[0])
+            wd.main()
+            with open(os.path.join(self.dir.name, "status.json"), encoding="utf-8") as f:
+                st = json.load(f)
+            self.assert_static_ran(st)
+        # 5、6 是格式錯誤（拉不到），1～4 只是欄位型別不對，被當成空的，清單本身仍算有回報
+        self.assertFalse(st["services"]["ok"])
+
+    def test_unexpected_errors_still_save(self):
+        """B1：拉取、解析、處理清單時發生任何意外，寫死的檢查與存檔都不受影響。"""
+        def boom(*a, **k):
+            raise RuntimeError("x")
+        wd.fetch_services_raw = boom
+        st = self.tick([])
+        self.assert_static_ran(st)
+        self.assertFalse(st["services"]["ok"])
+        self.assertIn("RuntimeError", st["services"]["error"])
+        wd.fetch_services_raw = ORIGINAL["fetch_services_raw"]
+        wd.fetch_services_raw = lambda: (self.raw, None)
+        orig = wd.parse_services
+        try:
+            wd.parse_services = lambda raw, now: ({"updated": now, "items": [{"key": 1}], "domains": [], "extra": [],
+                                                    "added": [], "removed": []}, None)
+            for _ in range(3):
+                st = self.tick([])
+            self.assert_static_ran(st)
+            self.assertFalse(st["services"]["ok"])                 # 處理失敗也算沒有回報
+            self.assertIn("A1 沒有回報服務清單", self.sent[-1])
+        finally:
+            wd.parse_services = orig
+
+    def test_parse_services_never_raises(self):
+        for raw in (b'{"updated":1,"containers":5}', b'{"updated":1,"digest":{"added":5}}', b'{"updated":1,"problems":true}',
+                    b'{"updated":1,"containers":[' + b"[" * 300_000 + b"]" * 300_000 + b"]}",
+                    b'{"updated":1,"containers":[{"name":"a","status":["x"],"new":{"a":1}}]}', b"\xff\xfe"):
+            got, err = wd.parse_services(raw, 1)
+            self.assertTrue(got is None or isinstance(got["items"], list), raw[:40])
+
+    def test_new_service_hourly_limit_and_cap(self):
+        """N4：新服務通知每小時有上限；已通知紀錄有數量上限。"""
+        for i in range(wd.NEW_NOTIFY_PER_HOUR + 2):
+            self.tick([{"name": f"n{i}", "status": "ok", "new": True}])
+        self.assertEqual(len(self.sent), wd.NEW_NOTIFY_PER_HOUR)
+        self.clock[0] += 3600
+        self.tick([{"name": "later", "status": "ok", "new": True}])
+        self.assertEqual(len(self.sent), wd.NEW_NOTIFY_PER_HOUR + 1)
+        state = json.load(open(wd.STATE_FILE, encoding="utf-8"))
+        state["svc_new"] = {f"container:x{i}": self.clock[0] - i for i in range(wd.NOTIFIED_MAX + 50)}
+        with open(wd.STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        self.tick([])
+        state = json.load(open(wd.STATE_FILE, encoding="utf-8"))
+        self.assertEqual(len(state["svc_new"]), wd.NOTIFIED_MAX)
+        self.assertIn("container:x0", state["svc_new"])            # 留下最新的
+        self.assertNotIn(f"container:x{wd.NOTIFIED_MAX + 49}", state["svc_new"])
+
+    def test_end_to_end_short_lived_containers_not_notified(self):
+        """B3 端到端：盤點程式的輸出直接餵給看門狗。twmc 這類幾分鐘的短命容器不發通知，
+        存在超過門檻的新容器只發一次。"""
+        istate = {}
+        t = [self.clock[0]]
+
+        def run(names):
+            self.clock[0] += 60
+            out = inv.build(self.clock[0], CFG, istate, [container(n) for n in names], None, [], None, [])
+            self.raw = json.dumps(out).encode()
+            wd.main()
+
+        run(["a"])
+        for span in (0, 61, 183, 303):
+            for _ in range(span // 60 + 1):
+                run(["a", "elastic_turing"])
+            for _ in range(4):
+                run(["a"])
+        self.assertEqual([s for s in self.sent if "發現新服務" in s], [])
+        for _ in range(25):
+            run(["a", "zz-inventory-test"])
+        news = [s for s in self.sent if "發現新服務" in s]
+        self.assertEqual(len(news), 1)
+        self.assertIn("zz-inventory-test", news[0])
+        del t
+
     def test_daily_report(self):
         wd.HEARTBEAT_HOUR = 0
         self.tick([{"name": "a", "status": "ok"}, {"name": "b", "status": "warn"}],
@@ -429,6 +678,131 @@ class WatchdogFlowTest(unittest.TestCase):
         self.assertIn("新增：容器 b；消失：無", self.sent[0])
         self.tick([{"name": "a", "status": "ok"}])
         self.assertEqual(len(self.sent), 1)
+
+
+class SlowServer:
+    """本機的假 HTTP 伺服器：/stream 每 0.3 秒送一小段（像 SSE），永遠不結束；/hang 送完標頭就不動；/ok 正常回應。"""
+
+    def __init__(self):
+        import http.server
+        import threading
+
+        class H(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                if self.path == "/ok":
+                    body = "內容 needle".encode()
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    for _ in range(200):
+                        if self.path == "/stream":
+                            self.wfile.write(b"data: ping\n\n")
+                            self.wfile.flush()
+                        time.sleep(0.3)
+                except OSError:
+                    pass
+
+        import time
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.srv.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class WatchdogTimeoutTest(unittest.TestCase):
+    """B2／N7／N3：外部檢查與拉取都有整體期限，不會讓看門狗卡住。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = SlowServer()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.close()
+
+    def setUp(self):
+        wd.TIMEOUT = 2
+
+    def tearDown(self):
+        for k, v in ORIGINAL.items():
+            setattr(wd, k, v)
+
+    def timed(self, fn, *a):
+        import time
+        t = time.monotonic()
+        r = fn(*a)
+        return r, time.monotonic() - t
+
+    def test_stream_with_needle_fails_within_deadline(self):
+        (ok, detail, ms), took = self.timed(ORIGINAL["check"], self.server.url + "/stream", {200}, "找不到的字")
+        self.assertFalse(ok)
+        self.assertIn("逾時", detail)
+        self.assertLess(took, wd.TIMEOUT + 3)   # 期限 2 秒＋本機連線的誤差；修正前會無限期卡住
+
+    def test_hang_after_headers_with_needle(self):
+        (ok, detail, ms), took = self.timed(ORIGINAL["check"], self.server.url + "/hang", {200}, "找不到的字")
+        self.assertFalse(ok)
+        self.assertLess(took, wd.TIMEOUT + 3)   # 期限 2 秒＋本機連線的誤差；修正前會無限期卡住
+
+    def test_alive_checks_do_not_read_body(self):
+        (ok, detail, ms), took = self.timed(ORIGINAL["check"], self.server.url + "/stream", None, None)
+        self.assertTrue(ok, detail)
+        self.assertLess(took, 1.5)
+        (ok, detail, ms), took = self.timed(ORIGINAL["check"], self.server.url + "/hang", {200}, None)
+        self.assertTrue(ok, detail)
+        self.assertLess(took, 1.5)
+
+    def test_needle_found(self):
+        ok, detail, ms = ORIGINAL["check"](self.server.url + "/ok", {200}, "needle")
+        self.assertTrue(ok, detail)
+        ok, detail, ms = ORIGINAL["check"](self.server.url + "/ok", {200}, "沒有這個")
+        self.assertFalse(ok)
+
+    def test_run_checks_overall_deadline(self):
+        import threading
+        import time
+        never = threading.Event()
+        wd.check = lambda url, codes, needle: (never.wait(30), "x", 1) if "slow" in url else (True, "HTTP 200", 1)
+        wd.check_alive = lambda url: wd.check(url, None, None)
+        plan = [{"name": n, "url": u, "kind": k, "domain": None, "codes": None, "needle": None}
+                for n, u, k in (("a", "https://a/", "static"), ("slow", "https://slow/", "domain"), ("b", "https://b/", "domain"))]
+        t = time.monotonic()
+        out = wd.run_checks(plan, deadline=t + 1)
+        self.assertLess(time.monotonic() - t, 2)
+        self.assertEqual([o[0] for o in out], [True, False, True])
+        self.assertIn("逾時", out[1][1])
+        never.set()
+
+    def test_fetch_caps_size(self):
+        """N3：A1 回傳超過上限就砍掉，不全部讀進記憶體。"""
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("k", "h"):
+                open(os.path.join(d, name), "w").close()
+            wd.SVC_KEY, wd.SVC_KNOWN_HOSTS = os.path.join(d, "k"), os.path.join(d, "h")
+            real = wd.subprocess.Popen
+            big = "import sys\nsys.stdout.write('x' * 3_000_000)\n"
+            small = "import sys\nsys.stdout.write('{\"updated\": 1}')\n"
+            try:
+                for code, want in ((big, (None, "內容太大")), (small, (b'{"updated": 1}', None))):
+                    wd.subprocess.Popen = lambda cmd, **kw: real([sys.executable, "-I", "-c", code], **kw)
+                    self.assertEqual(wd.fetch_services_raw(), want)
+            finally:
+                wd.subprocess.Popen = real
 
 
 if __name__ == "__main__":

@@ -12,7 +12,12 @@
    - $RUNTIME_DIRECTORY/services.json（再由 root 複製到 /run/chijiun-hub/，總覽頁與小主機讀取；不含機密）
    - $STATE_DIRECTORY/services-state.json（每個項目第一次看到的時間、重啟次數基準、新增／消失事件）
 
-第一次執行（還沒有狀態檔）會把當下看到的全部當成「已知基準」（baseline），不會標成新發現。
+基準（baseline）每個類別（容器／網域／systemd）各自建立：某一類第一次「成功讀到」資料時，
+把當下看到的全部當成已知基準，不會標成新發現。讀不到的類別（例如 Docker 暫時連不上）不建立基準，
+等下次讀得到才建立，避免「第一次讀不到、下一次把既有的全部當成新服務」。
+
+新項目要「連續 NEW_MIN_RUNS 次盤點都看到、而且連續存在 NEW_MIN_AGE 秒（15 分鐘）以上」才算確認，
+確認後才標「新發現」、才進每日摘要；`docker run --rm` 這類只活幾分鐘的容器不會被當成新服務。
 
 人工補充放在 repo 的 monitor/services.json（可以沒有這個檔），格式見 monitor/README.md。
 
@@ -31,6 +36,12 @@ import sys
 import time
 
 NEW_DAYS = 7                 # 第一次看到後幾天內標「新發現」
+# 新項目要「連續 NEW_MIN_RUNS 次盤點都看到」而且「連續存在 NEW_MIN_AGE 秒以上」才算確認（才標新發現、才通知）。
+# A1 上的排程工作每天用 `docker run --rm` 啟動隨機名稱的短命容器（twmc，2026-11 實測存活 0～303 秒，
+# 會被連續看到最多 6 次），只數次數擋不住，所以再加 15 分鐘的存在時間門檻（約實測最長的 3 倍）。
+NEW_MIN_RUNS = 3
+NEW_MIN_AGE = 15 * 60
+KINDS = ("container", "systemd", "domain")
 STARTING_GRACE = 300         # health=starting 超過這麼久就提醒
 RESTART_WINDOW = 15 * 60     # 這段時間內重啟次數有增加就提醒
 MISSING_RUNS = 3             # 連續幾次沒看到才算「消失」（避免重新部署的空檔被當成消失）
@@ -295,8 +306,13 @@ def uptime_seconds():
         return None
 
 
-def collect_systemd(cfg, directory=SYSTEMD_DIR):
-    """自己放在 /etc/systemd/system 的常駐服務（一般檔案、非 snap、非 oneshot），加上設定檔指定的。"""
+def collect_systemd(cfg, directory=SYSTEMD_DIR, show=None):
+    """自己放在 /etc/systemd/system 的常駐服務（一般檔案、非 snap、非 oneshot），加上設定檔指定的。
+
+    回傳 (清單, 錯誤訊息)。讀不到目錄或 systemctl 失敗時清單是 None（比照 Docker），
+    不回傳空清單，避免被當成服務全部消失、下次又「再出現」。
+    """
+    show = show or systemctl_show
     wanted = {}  # 單元名稱 -> 是否為設定檔指定
     try:
         for e in os.scandir(directory):
@@ -304,16 +320,16 @@ def collect_systemd(cfg, directory=SYSTEMD_DIR):
             if (n.endswith(".service") and "@" not in n and not n.startswith("snap.")
                     and e.is_file(follow_symlinks=False)):
                 wanted[n] = False
-    except OSError:
-        pass
+    except OSError as e:
+        return None, f"讀不到 {directory}：{type(e).__name__}"
     for n in cfg["systemd"]:
         if UNIT_NAME.match(n):   # 名稱會當成 systemctl 的參數，只接受單純的單元名稱
             wanted[n if n.endswith(".service") else n + ".service"] = True
     up, now, out = uptime_seconds(), time.time(), []
     for unit, explicit in sorted(wanted.items()):
-        p = systemctl_show(unit)
-        if p is None:
-            continue
+        p = show(unit)
+        if p is None:   # 不存在的單元 systemctl show 也會成功（LoadState=not-found），失敗代表 systemctl 本身有問題
+            return None, "systemctl show 失敗"
         if not explicit and (p.get("LoadState") != "loaded" or p.get("Type") == "oneshot"):
             continue
         started = None
@@ -329,7 +345,7 @@ def collect_systemd(cfg, directory=SYSTEMD_DIR):
             "restart_count": int(p["NRestarts"]) if p.get("NRestarts", "").isdigit() else 0,
             "started_at": started,
         })
-    return out
+    return out, None
 
 
 # ---------- 判斷 ----------
@@ -416,18 +432,57 @@ def judge_systemd(u, st, now):
     return status, note
 
 
-def reconcile(kind, present, state, now, first_run):
-    """更新某一類項目的 first_seen／消失紀錄。present 是 {名稱: 顯示名稱}。回傳目前存在項目的狀態字典。"""
+def migrate_state(state):
+    """補齊狀態檔欄位，並相容舊格式（version 1：只有 baseline_at，沒有 baseline_kinds）。
+
+    舊格式的 baseline_at 代表當時三類都已建立基準，所以遷移成「三類都在 baseline_at 建立」；
+    舊項目沒有 confirmed 欄位，一律視為已確認（它們早就連續被看到很多次了），
+    這樣既有項目不會被重新標成新發現，已經是新發現的（例如 mvdis-watch-tunnel-1）也維持原狀。
+    """
+    state.setdefault("items", {})
+    state.setdefault("events", [])
+    kinds = state.get("baseline_kinds")
+    if not isinstance(kinds, dict):
+        t = state.get("baseline_at")
+        kinds = {k: int(t) for k in KINDS} if isinstance(t, (int, float)) and t > 0 else {}
+        state["baseline_kinds"] = kinds
+    for st in state["items"].values():
+        if isinstance(st, dict):
+            st.setdefault("confirmed", True)
+    state["version"] = 2
+
+
+def reconcile(kind, present, state, now):
+    """更新某一類項目的 first_seen／確認／消失紀錄。只在這一類「成功讀到資料」時呼叫。
+
+    present 是 {名稱: 任意值}。回傳目前存在項目的狀態字典。
+    - 這一類第一次讀到資料：當下的全部當成基準（baseline、已確認），不算新增。
+    - 之後才出現的項目：連續 NEW_MIN_RUNS 次都看到、而且連續存在至少 NEW_MIN_AGE 秒才「確認」，
+      確認時才記一筆「新增」事件；
+      沒確認就消失（連續 MISSING_RUNS 次沒看到）的短命項目直接忘掉，不記任何事件。
+    """
     items, events = state["items"], state["events"]
+    first = kind not in state["baseline_kinds"]
     for name in present:
         key = f"{kind}:{name}"
         st = items.get(key)
         if st is None:
-            st = items[key] = {"first_seen": now, "baseline": bool(first_run)}
-            if not first_run:
-                events.append({"t": now, "type": "added", "kind": kind, "name": name})
-        elif st.get("gone_since"):
-            st["gone_since"] = None
+            st = items[key] = {"first_seen": now, "baseline": first, "confirmed": first,
+                               "seen_runs": 1, "streak_since": now}
+        else:
+            if st.get("gone_since"):
+                st["gone_since"] = None
+                if st.get("confirmed", True):
+                    events.append({"t": now, "type": "added", "kind": kind, "name": name})
+            if not st.get("confirmed", True):
+                # 中間有一次沒看到就重新計算，要「連續」看到才算
+                if st.get("missing"):
+                    st["seen_runs"], st["streak_since"] = 1, now
+                else:
+                    st["seen_runs"] = st.get("seen_runs", 0) + 1
+        if (not st.get("confirmed", True) and st.get("seen_runs", 0) >= NEW_MIN_RUNS
+                and now - st.get("streak_since", now) >= NEW_MIN_AGE):
+            st["confirmed"] = True
             events.append({"t": now, "type": "added", "kind": kind, "name": name})
         st["missing"], st["last_seen"] = 0, now
     for key in [k for k in items if k.startswith(kind + ":")]:
@@ -440,13 +495,20 @@ def reconcile(kind, present, state, now, first_run):
             continue
         st["missing"] = st.get("missing", 0) + 1
         if st["missing"] >= MISSING_RUNS:
+            if not st.get("confirmed", True):
+                del items[key]          # 沒確認過的短命項目：安靜忘掉
+                continue
             st["gone_since"] = now
             events.append({"t": now, "type": "removed", "kind": kind, "name": name})
+    state["baseline_kinds"].setdefault(kind, now)
+    if not state.get("baseline_at"):
+        state["baseline_at"] = now
     return {name: items[f"{kind}:{name}"] for name in present}
 
 
 def is_new(st, now):
-    return (not st.get("baseline")) and now - st.get("first_seen", 0) < NEW_DAYS * 86400
+    return (st.get("confirmed", True) and not st.get("baseline")
+            and now - st.get("first_seen", 0) < NEW_DAYS * 86400)
 
 
 def build_digest(events, now):
@@ -465,13 +527,12 @@ def build_digest(events, now):
     return {"window_hours": DIGEST_WINDOW // 3600, "added": added, "removed": removed}
 
 
-def build(now, cfg, state, raw_containers, docker_err, domains, caddy_err, units):
-    """純函式：依收集到的資料與上次的狀態，產生要輸出的 services.json 內容（同時更新 state）。"""
-    first_run = not state.get("baseline_at")
-    if first_run:
-        state.update(version=1, baseline_at=now)
-    state.setdefault("items", {})
-    state.setdefault("events", [])
+def build(now, cfg, state, raw_containers, docker_err, domains, caddy_err, units, systemd_err=None):
+    """純函式：依收集到的資料與上次的狀態，產生要輸出的 services.json 內容（同時更新 state）。
+
+    raw_containers／domains／units 是 None 代表那一類讀不到：不更新那一類的紀錄，也不建立它的基準。
+    """
+    migrate_state(state)
     problems = []
 
     # --- 容器 ---
@@ -481,7 +542,7 @@ def build(now, cfg, state, raw_containers, docker_err, domains, caddy_err, units
     else:
         rows = [normalize_container(r) for r in raw_containers]
         rows = [c for c in rows if c["name"] and not ignored(c["name"], cfg["ignore"])]
-        sts = reconcile("container", {c["name"]: 1 for c in rows}, state, now, first_run)
+        sts = reconcile("container", {c["name"]: 1 for c in rows}, state, now)
         for c in sorted(rows, key=lambda c: (c["project"] == "", c["project"], c["name"])):
             st = sts[c["name"]]
             status, note = judge_container(c, st, now)
@@ -493,8 +554,13 @@ def build(now, cfg, state, raw_containers, docker_err, domains, caddy_err, units
 
     # --- systemd 服務 ---
     services = []
-    units = [u for u in units if not ignored(u["name"], cfg["ignore"])]
-    sts = reconcile("systemd", {u["name"]: 1 for u in units}, state, now, first_run)
+    if units is None:
+        problems.append({"status": "bad", "name": "systemd", "note": f"讀不到系統服務狀態（{systemd_err}），系統服務狀態未知"})
+        units = []
+        sts = {}
+    else:
+        units = [u for u in units if not ignored(u["name"], cfg["ignore"])]
+        sts = reconcile("systemd", {u["name"]: 1 for u in units}, state, now)
     for u in units:
         st = sts[u["name"]]
         status, note = judge_systemd(u, st, now)
@@ -511,7 +577,7 @@ def build(now, cfg, state, raw_containers, docker_err, domains, caddy_err, units
                    if k.startswith("domain:") and not st.get("gone_since") and isinstance(st.get("last"), dict)]
         sts = {d["name"]: state["items"]["domain:" + d["name"]] for d in domains}
     else:
-        sts = reconcile("domain", {d["name"]: 1 for d in domains}, state, now, first_run)
+        sts = reconcile("domain", {d["name"]: 1 for d in domains}, state, now)
     port_owner = {}
     for c in containers:
         for p in c["ports"]:
@@ -542,7 +608,7 @@ def build(now, cfg, state, raw_containers, docker_err, domains, caddy_err, units
         "version": 1,
         "updated": int(now),
         "host": os.uname().nodename if hasattr(os, "uname") else "",
-        "baseline_at": int(state["baseline_at"]),
+        "baseline_at": int(state["baseline_at"]) if state.get("baseline_at") else None,
         "summary": {"total": len(items), "containers": len(containers), "systemd": len(services),
                     "domains": len(out_domains), "ok": count("ok"), "warn": count("warn"), "bad": count("bad"),
                     "new": sum(1 for i in items + out_domains if i["new"])},
@@ -586,8 +652,8 @@ def main():
     state = load_state(state_path)
     raw_containers, docker_err = collect_containers()
     domains, caddy_err = collect_domains()
-    units = collect_systemd(cfg)
-    out = build(now, cfg, state, raw_containers, docker_err, domains, caddy_err, units)
+    units, systemd_err = collect_systemd(cfg)
+    out = build(now, cfg, state, raw_containers, docker_err, domains, caddy_err, units, systemd_err)
     write_json(state_path, state)
     write_json(out_path, out)
     s = out["summary"]

@@ -22,11 +22,13 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 # (名稱, 網址, 可接受的狀態碼, 內容必須包含的字串或 None)
@@ -40,6 +42,11 @@ CHECKS = [
 ]
 
 TIMEOUT = int(os.environ.get("CHECK_TIMEOUT", "15"))
+# 所有外部檢查合計的期限：超過還沒結束的記為逾時，不再等它（避免單一網站卡住整個看門狗）。
+# systemd 單元另有 TimeoutStartSec=55 當最後保底；這裡加上拉清單的 20 秒仍在 55 秒內。
+CHECKS_DEADLINE = int(os.environ.get("CHECKS_DEADLINE", str(TIMEOUT + 10)))
+CHECK_WORKERS = 12
+BODY_LIMIT = 200_000
 FAIL_THRESHOLD = int(os.environ.get("FAIL_THRESHOLD", "3"))
 HEARTBEAT_HOUR = int(os.environ.get("HEARTBEAT_HOUR", "9"))  # 台北時間；設 -1 關閉
 TZ = timezone(timedelta(hours=8))
@@ -54,8 +61,11 @@ SVC_KEY = os.environ.get("SVC_KEY") or os.path.join(os.environ.get("CREDENTIALS_
 SVC_KNOWN_HOSTS = os.environ.get("SVC_KNOWN_HOSTS", "/etc/chijiun-watchdog/svc_known_hosts")
 SVC_STALE = int(os.environ.get("SVC_STALE", "300"))        # 清單超過這麼久沒更新就算過期
 SVC_MAX_BYTES = 1_000_000
+SVC_FETCH_TIMEOUT = 20
 MAX_DOMAINS, MAX_EXTRA = 40, 20
 NOTIFIED_KEEP = 30 * 86400
+NOTIFIED_MAX = 500              # 「已通知過的新服務」最多記這麼多筆，超過刪最舊的
+NEW_NOTIFY_PER_HOUR = 4         # 「發現新服務」每小時最多發幾則，超過的下個小時再發
 HOSTNAME = re.compile(r"^(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$")
 
 
@@ -64,19 +74,58 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def read_body(resp, needle, deadline):
+    """在整體期限內讀回應內容，讀到 needle 就停。
+
+    resp.read 的 timeout 只限制「單次」socket 讀取；對方每秒送一點點（例如 SSE 串流）會讓它永遠讀不完，
+    所以這裡自己分段讀，並以 time.monotonic() 的整體期限中止。回傳 (body, 是否逾時)。
+    """
+    body, want = b"", needle.encode()
+    while len(body) < BODY_LIMIT:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return body, True
+        try:   # 單次讀取最多等到整體期限為止（拿不到底層 socket 就維持原本的 timeout）
+            resp.fp.raw._sock.settimeout(max(0.1, left))
+        except AttributeError:
+            pass
+        try:
+            chunk = resp.read1(8192) if hasattr(resp, "read1") else resp.read(8192)
+        except socket.timeout:
+            return body, True
+        if not chunk:
+            break
+        body += chunk
+        if want in body:
+            break
+    return body, False
+
+
 def check(url, ok_codes, needle):
-    """ok_codes 是 None 時用「活著就好」的標準：HTTP 狀態 < 500（401/403/404/轉址都算活著）。"""
+    """ok_codes 是 None 時用「活著就好」的標準：HTTP 狀態 < 500（401/403/404/轉址都算活著）。
+
+    只有要比對內容（needle）的檢查才讀 body，而且有整體期限；其他檢查拿到狀態碼就關閉連線。
+    """
     opener = urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=ssl.create_default_context()))
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     started = time.monotonic()
+    timed_out = False
     try:
         try:
             resp = opener.open(req, timeout=TIMEOUT)
-            code, body = resp.status, resp.read(200_000)
+            try:
+                code, body = resp.status, b""
+                if needle and (ok_codes is None or code in ok_codes):
+                    body, timed_out = read_body(resp, needle, started + TIMEOUT)
+            finally:
+                resp.close()
         except urllib.error.HTTPError as e:
             code, body = e.code, b""
+            e.close()
     except Exception as e:  # noqa: BLE001  連線、逾時、憑證錯誤都算失敗
         return False, f"連線失敗：{type(e).__name__}: {str(e)[:80]}", None
+    if timed_out:
+        return False, f"HTTP {code} 但 {TIMEOUT} 秒內沒讀完內容（逾時）", int((time.monotonic() - started) * 1000)
     ms = int((time.monotonic() - started) * 1000)
     if ok_codes is None:
         if code >= 500:
@@ -127,7 +176,7 @@ def send_telegram(text):
         return False
     data = urllib.parse.urlencode({"chat_id": chat, "text": text[:3900], "disable_web_page_preview": "true"}).encode()
     try:
-        urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", data=data, timeout=15).read()
+        urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", data=data, timeout=10).read(65536)
         print("已送出 Telegram：" + " | ".join(text.splitlines()[:2])[:160])   # 日誌留一筆，方便事後核對發過什麼
         return True
     except Exception as e:  # noqa: BLE001  錯誤訊息可能含 token，只印型別
@@ -138,8 +187,9 @@ def send_telegram(text):
 def load_state():
     try:
         with open(STATE_FILE, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
+            state = json.load(f)
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError, RecursionError):
         return {}
 
 
@@ -185,32 +235,72 @@ def fetch_services_raw():
            "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
            "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={SVC_KNOWN_HOSTS}",
            "-o", "GlobalKnownHostsFile=/dev/null", f"{SVC_USER}@{SVC_HOST}"]
+    # stdout 最多只讀 SVC_MAX_BYTES+1 位元組，超過就砍掉 ssh，不讓對方灌爆記憶體；
+    # stderr 寫到暫存檔（不會因為管線塞滿而卡住），只讀前 2000 位元組進日誌。
+    killed = threading.Event()
+
+    def kill():
+        killed.set()
+        p.kill()
+
     try:
-        p = subprocess.run(cmd, capture_output=True, timeout=25, check=False, stdin=subprocess.DEVNULL)
+        with tempfile.TemporaryFile() as errf:
+            p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errf)
+            timer = threading.Timer(SVC_FETCH_TIMEOUT, kill)
+            timer.start()
+            try:
+                out = p.stdout.read(SVC_MAX_BYTES + 1)
+                if len(out) > SVC_MAX_BYTES:
+                    p.kill()
+                    p.wait(timeout=5)
+                    return None, "內容太大"
+                code = p.wait(timeout=SVC_FETCH_TIMEOUT)
+            finally:
+                timer.cancel()
+                p.stdout.close()
+                if p.poll() is None:
+                    p.kill()
+            errf.seek(0)
+            err = errf.read(2000)
     except subprocess.TimeoutExpired:
         return None, "連線逾時"
     except OSError as e:
         return None, f"無法執行 ssh：{type(e).__name__}"
-    if p.returncode != 0:
+    if killed.is_set():
+        return None, "連線逾時"
+    if code != 0:
         # ssh 的錯誤訊息只寫進日誌，不放進通知
-        print("拉取服務清單失敗：" + clean(p.stderr.decode("utf-8", "replace"), 200), file=sys.stderr)
+        print("拉取服務清單失敗：" + clean(err.decode("utf-8", "replace"), 200), file=sys.stderr)
         return None, "SSH 連線失敗"
-    return p.stdout, None
+    return out, None
+
+
+def as_list(value):
+    """清單裡「應該是陣列」的欄位：不是陣列就當成空的（例如 "containers": 5）。"""
+    return value if isinstance(value, list) else []
 
 
 def parse_services(raw, now):
-    """驗證並整理清單。回傳 (清單 dict 或 None, 錯誤訊息)。清單過期時兩個都有值。"""
+    """驗證並整理清單。回傳 (清單 dict 或 None, 錯誤訊息)。清單過期時兩個都有值。
+
+    清單是不可信的資料：任何格式錯誤（型別不對、巢狀太深……）都回傳「內容不是預期的格式」，不丟例外。
+    """
     if raw is None or len(raw) > SVC_MAX_BYTES:
         return None, "內容太大或是空的"
     try:
-        d = json.loads(raw.decode("utf-8"))
-        if not isinstance(d, dict) or not isinstance(d.get("updated"), int):
-            raise ValueError
-    except (ValueError, UnicodeDecodeError):
+        return _parse_services(raw, now)
+    except Exception as e:  # noqa: BLE001  任何意外都當成格式不對，不能讓看門狗停擺
+        print(f"服務清單格式錯誤：{type(e).__name__}", file=sys.stderr)
         return None, "內容不是預期的格式"
 
+
+def _parse_services(raw, now):
+    d = json.loads(raw.decode("utf-8"))   # 巢狀太深會丟 RecursionError，由 parse_services 接住
+    if not isinstance(d, dict) or not isinstance(d.get("updated"), int) or isinstance(d.get("updated"), bool):
+        raise ValueError("格式不對")
+
     def rows(key):
-        return [r for r in d.get(key) or [] if isinstance(r, dict) and isinstance(r.get("name"), str) and r["name"]]
+        return [r for r in as_list(d.get(key)) if isinstance(r, dict) and isinstance(r.get("name"), str) and r["name"]]
 
     items = []
     for kind, label, key in (("container", "容器", "containers"), ("systemd", "系統服務", "systemd")):
@@ -223,7 +313,7 @@ def parse_services(raw, now):
                 "status": r.get("status") if r.get("status") in ("ok", "warn", "bad") else "ok",
                 "note": clean(r.get("note"), 120), "new": r.get("new") is True, "image": clean(r.get("image"), 60),
             })
-    for r in [p for p in d.get("problems") or [] if isinstance(p, dict)][:10]:
+    for r in [p for p in as_list(d.get("problems")) if isinstance(p, dict)][:10]:
         name = clean(r.get("name") or "盤點程式")
         items.append({"key": f"problem:{name}", "kind": "problem", "label": "盤點", "name": name, "show": name,
                       "status": r.get("status") if r.get("status") in ("warn", "bad") else "warn",
@@ -236,7 +326,7 @@ def parse_services(raw, now):
         domains.append({"key": f"domain:{name}", "kind": "domain", "label": "網域", "name": name, "show": name,
                         "skip": r.get("redirect_only") is True or r.get("ignored") is True, "new": r.get("new") is True})
     extra = []
-    for r in [x for x in d.get("extra_checks") or [] if isinstance(x, dict)][:MAX_EXTRA]:
+    for r in [x for x in as_list(d.get("extra_checks")) if isinstance(x, dict)][:MAX_EXTRA]:
         url = clean(r.get("url"), 200)
         if url.startswith("https://"):
             extra.append({"name": clean(r.get("name") or url, 60), "url": url})
@@ -244,7 +334,7 @@ def parse_services(raw, now):
 
     def names(key):
         return [f"{clean(x.get('kind_label'), 10)} {clean(x.get('name'))}".strip()
-                for x in dg.get(key) or [] if isinstance(x, dict)][:20]
+                for x in as_list(dg.get(key)) if isinstance(x, dict)][:20]
 
     inv = {"updated": d["updated"], "items": items, "domains": domains, "extra": extra,
            "added": names("added"), "removed": names("removed")}
@@ -304,40 +394,166 @@ def write_status(results, checks, svc_status):
     os.replace(tmp, os.path.join(STATE_DIR, "status.json"))
 
 
+def run_checks(plan, deadline=None):
+    """平行跑外部檢查，全部合計不超過 CHECKS_DEADLINE 秒；期限到了還沒結束的記為逾時。
+
+    用 daemon 執行緒而不是 ThreadPoolExecutor：卡住的檢查不會讓程式結束時還在等它
+    （ThreadPoolExecutor 在程式結束時會等所有工作做完）。寫死的檢查排在最前面，最先開始跑。
+    """
+    deadline = time.monotonic() + CHECKS_DEADLINE if deadline is None else deadline
+    outcomes = [None] * len(plan)
+    lock, queue = threading.Lock(), list(range(len(plan)))
+
+    def worker():
+        while True:
+            with lock:
+                if not queue or time.monotonic() >= deadline:
+                    return
+                i = queue.pop(0)
+            p = plan[i]
+            try:
+                r = check(p["url"], p["codes"], p["needle"]) if p["kind"] == "static" else check_alive(p["url"])
+            except Exception as e:  # noqa: BLE001
+                r = (False, f"檢查程式錯誤：{type(e).__name__}", None)
+            outcomes[i] = r
+
+    threads = [threading.Thread(target=worker, daemon=True) for _ in range(min(CHECK_WORKERS, len(plan)))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(max(0, deadline - time.monotonic()))
+    with lock:
+        queue.clear()       # 期限到了：還沒開始的不再開始
+    return [r if r is not None else (False, f"逾時（外部檢查合計超過 {CHECKS_DEADLINE} 秒仍未完成）", None)
+            for r in outcomes]
+
+
+def fetch_and_parse(now_ts):
+    """拉取並解析服務清單。任何意外都當成「拉不到清單」，絕不讓例外中斷後面的外部檢查。"""
+    try:
+        raw, pull_err = fetch_services_raw()
+        configured = pull_err != "尚未設定拉取金鑰"
+        inv = None
+        if raw is not None:
+            inv, pull_err = parse_services(raw, now_ts)
+        return configured, inv, pull_err
+    except Exception as e:  # noqa: BLE001
+        print("拉取服務清單時發生錯誤：\n" + traceback.format_exc(limit=3), file=sys.stderr)
+        return True, None, f"拉取或解析清單時發生錯誤（{type(e).__name__}）"
+
+
+def build_plan(cache):
+    """寫死的檢查一定在；清單（或上次的快取）產生的網域檢查出問題時就只跑寫死的。"""
+    plan = [{"name": n, "url": u, "kind": "static", "domain": None, "codes": c, "needle": k} for n, u, c, k in CHECKS]
+    try:
+        domains = [d for d in as_list(cache.get("domains")) if isinstance(d, dict) and isinstance(d.get("name"), str)]
+        extra = [e for e in as_list(cache.get("extra")) if isinstance(e, dict) and isinstance(e.get("url"), str)]
+        for p in plan:   # 寫死的檢查如果剛好就是某網域的首頁，標上網域，總覽頁可以對應
+            parts = urllib.parse.urlsplit(p["url"])
+            if parts.path == "/" and any(d["name"] == parts.hostname for d in domains):
+                p["domain"] = parts.hostname
+        plan += [dict(x, codes=None, needle=None) for x in domain_checks(domains, extra, {p["url"] for p in plan})]
+    except Exception:  # noqa: BLE001
+        print("產生網域檢查時發生錯誤，只做寫死的檢查：\n" + traceback.format_exc(limit=3), file=sys.stderr)
+        del plan[len(CHECKS):]
+    return plan
+
+
+def process_services(state, inv, hm, now_ts):
+    """服務清單的內容：服務異常（連續 3 次）、恢復、新服務。"""
+    svc = state.setdefault("svc", {})
+    notified = state.setdefault("svc_new", {})
+    down, up, mark, fresh_new = [], [], [], []
+    for it in inv["items"]:
+        st = svc.setdefault(it["key"], {"fails": 0, "alerted": False, "since": None})
+        st["show"] = it["show"]
+        since, fails = st.get("since") or hm, st.get("fails", 0) + 1
+        event = track(st, it["status"] == "bad", hm)
+        if event == "alert":
+            down.append(f"🔴 {it['label']} {it['show']} 異常（自 {since} 起連續 {fails} 次）：{it['note']}")
+            mark.append(st)
+        elif event == "recovered":
+            up.append(f"✅ {it['label']} {it['show']} 已恢復（{it['note']}）")
+    present = {it["key"] for it in inv["items"]}
+    for key in [k for k in svc if k not in present]:
+        if svc[key].get("alerted"):
+            up.append(f"ℹ️ {svc[key].get('show') or key} 已從 A1 移除，不再追蹤")
+        del svc[key]
+    if down and send_telegram("【看門狗】VM 上的服務異常\n" + "\n".join(down) + "\n（來自 A1 的服務盤點）"):
+        for st in mark:
+            st["alerted"] = True
+    if up:
+        send_telegram("【看門狗】\n" + "\n".join(up))
+
+    # 新服務：每個只通知一次，送出成功才記下來。A1 的盤點程式要連續 3 次都看到才會標 new，
+    # 所以這裡看到 new 就可以直接通知；另外限制每小時最多 NEW_NOTIFY_PER_HOUR 則，避免異常情況洗版。
+    for it in inv["items"] + inv["domains"]:
+        if it["new"] and it["key"] not in notified:
+            extra = f"（映像 {it['image']}）" if it.get("image") else ""
+            if it["kind"] == "domain":
+                extra = "（只做轉址或已設定忽略，不做外部檢查）" if it.get("skip") else "（已自動加入外部檢查）"
+            fresh_new.append((it["key"], f"🆕 {it['label']} {it['show']}{extra}"))
+    sent_times = [t for t in as_list(state.get("svc_new_sent")) if isinstance(t, int) and now_ts - t < 3600]
+    if fresh_new and len(sent_times) >= NEW_NOTIFY_PER_HOUR:
+        print(f"新服務通知已達每小時 {NEW_NOTIFY_PER_HOUR} 則上限，{len(fresh_new)} 個新服務稍後再通知")
+    elif fresh_new and send_telegram("【看門狗】發現新服務\n" + "\n".join(line for _, line in fresh_new[:20])
+                                     + "\n已自動納入監控，如需補充網址請告訴我。"):
+        sent_times.append(now_ts)
+        for key, _ in fresh_new[:20]:
+            notified[key] = now_ts
+    state["svc_new_sent"] = sent_times
+    for key in [k for k, t in notified.items() if not isinstance(t, int) or now_ts - t > NOTIFIED_KEEP]:
+        del notified[key]
+    for key in sorted(notified, key=notified.get)[:max(0, len(notified) - NOTIFIED_MAX)]:
+        del notified[key]   # 數量上限：刪最舊的
+
+
+def daily_report(state, now, plan, checks, inv, svc_ok, configured, pull_err):
+    today = now.strftime("%Y-%m-%d")
+    if not (HEARTBEAT_HOUR >= 0 and now.hour >= HEARTBEAT_HOUR and state.get("heartbeat") != today):
+        return
+    svc = state.get("svc") or {}
+    bad = [n for n, s in checks.items() if s.get("alerted")] + [s.get("show") or k for k, s in svc.items() if s.get("alerted")]
+    lines = [f"【看門狗】每日回報：{'全部正常' if not bad else '異常中：' + '、'.join(bad)}（{len(plan)} 項外部檢查）"]
+    if svc_ok:
+        its = [i for i in inv["items"] if i["kind"] != "problem"]
+        n_bad = sum(1 for i in inv["items"] if i["status"] == "bad")
+        n_warn = sum(1 for i in inv["items"] if i["status"] == "warn")
+        lines.append(f"VM 上的服務：共 {len(its)} 個，異常 {n_bad} 個、需注意 {n_warn} 個；網域 {len(inv['domains'])} 個")
+        lines.append("過去 24 小時新增：" + ("、".join(inv["added"]) or "無") + "；消失：" + ("、".join(inv["removed"]) or "無"))
+    elif configured:
+        lines.append(f"VM 上的服務：A1 沒有回報服務清單（{pull_err}）")
+    if send_telegram("\n".join(lines)):
+        state["heartbeat"] = today
+
+
 def main():
     state = load_state()
-    checks = state.setdefault("checks", {})
+    checks = state.get("checks") if isinstance(state.get("checks"), dict) else {}
+    state["checks"] = checks
     now = datetime.now(TZ)
     now_ts, hm = int(time.time()), now.strftime("%H:%M")
     summary, results = [], []
 
-    # --- 1. 拉取 A1 的服務清單 ---
-    raw, pull_err = fetch_services_raw()
-    configured = pull_err != "尚未設定拉取金鑰"
-    inv = None
-    if raw is not None:
-        inv, pull_err = parse_services(raw, now_ts)
+    # --- 1. 拉取 A1 的服務清單（任何錯誤都當成拉不到，不影響第 2 步） ---
+    configured, inv, pull_err = fetch_and_parse(now_ts)
     if inv is not None:
         # 記住最近一次的網域與額外網址：A1 整台停機拉不到清單時，網域照樣檢查（那正是最需要檢查的時候）
         state["svc_cache"] = {"domains": inv["domains"], "extra": inv["extra"]}
-    cache = state.get("svc_cache") or {"domains": [], "extra": []}
+    cache = state.get("svc_cache") if isinstance(state.get("svc_cache"), dict) else {}
     fresh = inv is not None and pull_err is None
 
     # --- 2. 外部檢查：寫死的 + 清單裡的網域 + 額外網址 ---
-    plan = [{"name": n, "url": u, "kind": "static", "domain": None, "codes": c, "needle": k} for n, u, c, k in CHECKS]
-    for p in plan:   # 寫死的檢查如果剛好就是某網域的首頁，標上網域，總覽頁可以對應
-        parts = urllib.parse.urlsplit(p["url"])
-        if parts.path == "/" and any(d["name"] == parts.hostname for d in cache["domains"]):
-            p["domain"] = parts.hostname
-    plan += domain_checks(cache["domains"], cache["extra"], {p["url"] for p in plan})
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        outcomes = list(pool.map(lambda p: check(p["url"], p["codes"], p["needle"]) if p["kind"] == "static"
-                                 else check_alive(p["url"]), plan))
+    plan = build_plan(cache)
+    outcomes = run_checks(plan)
 
     down, up, mark = [], [], []
     for p, (ok, detail, ms) in zip(plan, outcomes):
         name = p["name"]
-        st = checks.setdefault(name, {"fails": 0, "alerted": False, "since": None})
+        st = checks.get(name) if isinstance(checks.get(name), dict) else {"fails": 0, "alerted": False, "since": None}
+        checks[name] = st
+        st.setdefault("fails", 0)
+        st.setdefault("alerted", False)
         results.append({"name": name, "ok": ok, "detail": detail, "ms": ms, "kind": p["kind"], "domain": p["domain"]})
         summary.append(f"{'OK ' if ok else 'NG '} {name}: {detail}" + (f" {ms}ms" if ms is not None else ""))
         since, fails = st.get("since") or hm, st.get("fails", 0) + 1
@@ -349,7 +565,7 @@ def main():
             up.append(f"✅ {name} 已恢復（{detail}）")
     active = {p["name"] for p in plan}
     for name in [n for n in checks if n not in active]:   # 網域從清單移除後，不再檢查
-        if checks[name].get("alerted"):
+        if isinstance(checks[name], dict) and checks[name].get("alerted"):
             up.append(f"ℹ️ {name} 已不在檢查清單中，停止檢查")
         del checks[name]
 
@@ -361,81 +577,42 @@ def main():
     if up:
         send_telegram("【看門狗】\n" + "\n".join(up))
 
-    # --- 3. 服務清單：拉不到／過期、服務異常、新服務 ---
-    svc = state.setdefault("svc", {})
-    pull = state.setdefault("svc_pull", {"fails": 0, "alerted": False, "since": None})
-    notified = state.setdefault("svc_new", {})
+    # --- 3. 服務清單：內容處理出錯也當成「拉不到清單」，state 與 status 一定會存檔 ---
+    svc_ok = fresh
+    if fresh:
+        try:
+            process_services(state, inv, hm, now_ts)
+        except Exception as e:  # noqa: BLE001
+            print("處理服務清單時發生錯誤：\n" + traceback.format_exc(limit=3), file=sys.stderr)
+            svc_ok, pull_err = False, f"處理清單時發生錯誤（{type(e).__name__}）"
+    pull = state.get("svc_pull") if isinstance(state.get("svc_pull"), dict) else {"fails": 0, "alerted": False, "since": None}
+    state["svc_pull"] = pull
     if configured:
         since, fails = pull.get("since") or hm, pull.get("fails", 0) + 1
-        event = track(pull, not fresh, hm)
+        event = track(pull, not svc_ok, hm)
         if event == "alert":
             if send_telegram(f"【看門狗】A1 沒有回報服務清單\n🔴 自 {since} 起連續 {fails} 次：{pull_err}\n"
                              "可能是 A1 停機、盤點程式停了，或私有網路不通。這段期間無法得知容器是否正常。"):
                 pull["alerted"] = True
         elif event == "recovered":
             send_telegram("【看門狗】\n✅ A1 的服務清單已恢復回報")
-    if fresh:
-        down, up, mark, fresh_new = [], [], [], []
-        for it in inv["items"]:
-            st = svc.setdefault(it["key"], {"fails": 0, "alerted": False, "since": None})
-            st["show"] = it["show"]
-            since, fails = st.get("since") or hm, st.get("fails", 0) + 1
-            event = track(st, it["status"] == "bad", hm)
-            if event == "alert":
-                down.append(f"🔴 {it['label']} {it['show']} 異常（自 {since} 起連續 {fails} 次）：{it['note']}")
-                mark.append(st)
-            elif event == "recovered":
-                up.append(f"✅ {it['label']} {it['show']} 已恢復（{it['note']}）")
-        present = {it["key"] for it in inv["items"]}
-        for key in [k for k in svc if k not in present]:
-            if svc[key].get("alerted"):
-                up.append(f"ℹ️ {svc[key].get('show') or key} 已從 A1 移除，不再追蹤")
-            del svc[key]
-        if down and send_telegram("【看門狗】VM 上的服務異常\n" + "\n".join(down) + "\n（來自 A1 的服務盤點）"):
-            for st in mark:
-                st["alerted"] = True
-        if up:
-            send_telegram("【看門狗】\n" + "\n".join(up))
-
-        # 新服務：每個只通知一次，送出成功才記下來
-        for it in inv["items"] + inv["domains"]:
-            if it["new"] and it["key"] not in notified:
-                extra = f"（映像 {it['image']}）" if it.get("image") else ""
-                if it["kind"] == "domain":
-                    extra = "（只做轉址或已設定忽略，不做外部檢查）" if it.get("skip") else "（已自動加入外部檢查）"
-                fresh_new.append((it["key"], f"🆕 {it['label']} {it['show']}{extra}"))
-        if fresh_new and send_telegram("【看門狗】發現新服務\n" + "\n".join(line for _, line in fresh_new[:20])
-                                       + "\n已自動納入監控，如需補充網址請告訴我。"):
-            for key, _ in fresh_new[:20]:
-                notified[key] = now_ts
-        for key in [k for k, t in notified.items() if now_ts - t > NOTIFIED_KEEP]:
-            del notified[key]
 
     # --- 4. 每日回報 ---
-    today = now.strftime("%Y-%m-%d")
-    if HEARTBEAT_HOUR >= 0 and now.hour >= HEARTBEAT_HOUR and state.get("heartbeat") != today:
-        bad = [n for n, s in checks.items() if s["alerted"]] + [s.get("show") or k for k, s in svc.items() if s.get("alerted")]
-        lines = [f"【看門狗】每日回報：{'全部正常' if not bad else '異常中：' + '、'.join(bad)}（{len(plan)} 項外部檢查）"]
-        if fresh:
-            its = [i for i in inv["items"] if i["kind"] != "problem"]
-            n_bad = sum(1 for i in inv["items"] if i["status"] == "bad")
-            n_warn = sum(1 for i in inv["items"] if i["status"] == "warn")
-            lines.append(f"VM 上的服務：共 {len(its)} 個，異常 {n_bad} 個、需注意 {n_warn} 個；網域 {len(inv['domains'])} 個")
-            lines.append("過去 24 小時新增：" + ("、".join(inv["added"]) or "無") + "；消失：" + ("、".join(inv["removed"]) or "無"))
-        elif configured:
-            lines.append(f"VM 上的服務：A1 沒有回報服務清單（{pull_err}）")
-        if send_telegram("\n".join(lines)):
-            state["heartbeat"] = today
+    try:
+        daily_report(state, now, plan, checks, inv, svc_ok, configured, pull_err)
+    except Exception:  # noqa: BLE001
+        print("每日回報發生錯誤：\n" + traceback.format_exc(limit=3), file=sys.stderr)
 
-    svc_status = {"configured": configured, "ok": fresh, "error": None if fresh else pull_err,
+    svc = state.get("svc") if isinstance(state.get("svc"), dict) else {}
+    svc_status = {"configured": configured, "ok": svc_ok, "error": None if svc_ok else pull_err,
                   "fails": pull.get("fails", 0), "alerted": bool(pull.get("alerted")),
                   "list_updated": inv["updated"] if inv else None,
-                  "alerting": [s.get("show") or k for k, s in svc.items() if s.get("alerted")]}
-    if fresh:
+                  "alerting": [s.get("show") or k for k, s in svc.items() if isinstance(s, dict) and s.get("alerted")]}
+    if svc_ok:
         svc_status.update(total=sum(1 for i in inv["items"] if i["kind"] != "problem"),
                           bad=sum(1 for i in inv["items"] if i["status"] == "bad"),
                           warn=sum(1 for i in inv["items"] if i["status"] == "warn"))
-    print(f"服務清單：{'正常' if fresh else pull_err}")
+    print(f"服務清單：{'正常' if svc_ok else pull_err}")
     save_state(state)
     write_status(results, checks, svc_status)
 
