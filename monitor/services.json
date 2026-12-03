@@ -25,6 +25,7 @@
     "stats-ai": "stats-ai（統計 AI）"
   },
   "ignore": [],
+  "ignore_images": ["twmc:*"],
   "ignore_domains": ["www.chijiun.com"],
   "systemd": [
     "devspace.service",

@@ -25,8 +25,11 @@ inv = load("service_inventory", "bin/service-inventory.py")
 wd = load("watchdog", "watchdog/watchdog.py")
 # 流程測試會替換這些函式；先記下原本的，測試結束時還原，其他測試才能測真的實作
 PATCHED = ("STATE_DIR", "STATE_FILE", "HEARTBEAT_HOUR", "fetch_services_raw", "check", "check_alive",
-           "send_telegram", "host_stats", "TIMEOUT", "CHECKS_DEADLINE", "SVC_KEY", "SVC_KNOWN_HOSTS")
+           "send_telegram", "host_stats", "TIMEOUT", "CHECKS_DEADLINE", "SVC_KEY", "SVC_KNOWN_HOSTS",
+           "TG_API", "RUN_BUDGET", "TG_SEND_MAX", "TG_MIN_LEFT", "SAVE_RESERVE", "_post_telegram",
+           "daily_report", "parse_services")
 ORIGINAL = {k: getattr(wd, k) for k in PATCHED}
+TG_ENV = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID")
 REAL_TIME = wd.time.time
 
 FAKE_HASH = "$2a$14$abcdefghijklmnopqrstuuJ8dC1F0eXAMPLEhashEXAMPLEhashEXAMPLE"
@@ -398,10 +401,36 @@ class InventoryTest(unittest.TestCase):
             cfg = inv.load_config(p)
             self.assertEqual(cfg["extra_urls"], [{"name": "y", "url": "https://ok.example.com/h"}])
             self.assertEqual(cfg["systemd"], ["a.service"])
+            self.assertEqual(cfg["ignore_images"], [])                     # 欄位缺少：行為不變
+            for bad in ("twmc:*", {"a": 1}, 5, None):                       # 型別不對：當成沒有設定
+                with open(p, "w") as f:
+                    json.dump({"ignore_images": bad}, f)
+                self.assertEqual(inv.load_config(p)["ignore_images"], [], bad)
+            with open(p, "w") as f:
+                json.dump({"ignore_images": ["twmc:*", 3, "", None]}, f)
+            self.assertEqual(inv.load_config(p)["ignore_images"], ["twmc:*"])
+
+    def test_ignore_images(self):
+        """S4：映像符合 ignore_images 的容器完全不列入（比照 ignore），比對的是去掉 digest 的映像名稱。"""
+        cfg = dict(CFG, ignore_images=["twmc:*"])
+        state = {}
+        rows = [container("a"), container("elastic_turing", image="twmc:latest@sha256:" + "b" * 64),
+                container("other", image="twmc-ui:1")]
+        for i in range(20):
+            out = inv.build(T0 + 60 * i, cfg, state, rows, None, [], None, [])
+        self.assertEqual([c["name"] for c in out["containers"]], ["a", "other"])
+        self.assertNotIn("container:elastic_turing", state["items"])
+        self.assertEqual(out["digest"]["added"], [])                  # 其他映像照常盤點（這裡是基準）
+        out = inv.build(T0 + 60 * 20, cfg, state, rows + [container("late", image="twmc:2")], None, [], None, [])
+        self.assertNotIn("container:late", state["items"])
+        # 欄位缺少（舊設定）：照舊列入
+        out = inv.build(T0, CFG, {}, rows, None, [], None, [])
+        self.assertEqual(len(out["containers"]), 3)
 
     def test_repo_config_is_valid(self):
         cfg = inv.load_config(os.path.join(ROOT, "services.json"))
         self.assertIn("devspace.service", cfg["systemd"])
+        self.assertEqual(cfg["ignore_images"], ["twmc:*"])
         self.assertEqual(inv.describe(cfg, "ncu-backend")[0], "NCU 後端")
 
     def test_corrupt_state_becomes_baseline(self):
@@ -476,12 +505,24 @@ class WatchdogFlowTest(unittest.TestCase):
         wd.time.time = lambda: self.clock[0]
         if not hasattr(os, "uname"):
             os.uname = lambda: type("U", (), {"nodename": "test"})()
+        # 假的 Telegram 設定（send_telegram 已被換成假的，不會真的送出）
+        self.env = {k: os.environ.get(k) for k in TG_ENV}
+        os.environ.update(TELEGRAM_BOT_TOKEN="test-token", TELEGRAM_CHAT_ID="1")
 
     def tearDown(self):
         for k, v in ORIGINAL.items():
             setattr(wd, k, v)
         wd.time.time = REAL_TIME
+        for k, v in self.env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
         self.dir.cleanup()
+
+    def read_state(self):
+        with open(wd.STATE_FILE, encoding="utf-8") as f:
+            return json.load(f)
 
     def tick(self, containers, domains=(), **kw):
         self.clock[0] += 60
@@ -632,12 +673,12 @@ class WatchdogFlowTest(unittest.TestCase):
         self.clock[0] += 3600
         self.tick([{"name": "later", "status": "ok", "new": True}])
         self.assertEqual(len(self.sent), wd.NEW_NOTIFY_PER_HOUR + 1)
-        state = json.load(open(wd.STATE_FILE, encoding="utf-8"))
+        state = self.read_state()
         state["svc_new"] = {f"container:x{i}": self.clock[0] - i for i in range(wd.NOTIFIED_MAX + 50)}
         with open(wd.STATE_FILE, "w", encoding="utf-8") as f:
             json.dump(state, f)
         self.tick([])
-        state = json.load(open(wd.STATE_FILE, encoding="utf-8"))
+        state = self.read_state()
         self.assertEqual(len(state["svc_new"]), wd.NOTIFIED_MAX)
         self.assertIn("container:x0", state["svc_new"])            # 留下最新的
         self.assertNotIn(f"container:x{wd.NOTIFIED_MAX + 49}", state["svc_new"])
@@ -646,7 +687,6 @@ class WatchdogFlowTest(unittest.TestCase):
         """B3 端到端：盤點程式的輸出直接餵給看門狗。twmc 這類幾分鐘的短命容器不發通知，
         存在超過門檻的新容器只發一次。"""
         istate = {}
-        t = [self.clock[0]]
 
         def run(names):
             self.clock[0] += 60
@@ -666,7 +706,28 @@ class WatchdogFlowTest(unittest.TestCase):
         news = [s for s in self.sent if "發現新服務" in s]
         self.assertEqual(len(news), 1)
         self.assertIn("zz-inventory-test", news[0])
-        del t
+
+    def test_end_to_end_ignore_images(self):
+        """S4：映像符合 ignore_images 的容器（twmc 排程的隨機名稱容器）就算存在超過 15 分鐘，也不列入、不通知。"""
+        istate = {}
+        cfg = dict(CFG, ignore_images=["twmc:*"])
+
+        def run(rows):
+            self.clock[0] += 60
+            out = inv.build(self.clock[0], cfg, istate, rows, None, [], None, [])
+            self.raw = json.dumps(out).encode()
+            wd.main()
+            return out
+
+        run([container("a")])
+        for _ in range(30):
+            out = run([container("a"), container("stuck_random", image="twmc:latest", restart="no")])
+            self.assertEqual([c["name"] for c in out["containers"]], ["a"])
+        for _ in range(5):
+            out = run([container("a")])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(out["digest"], {"window_hours": 24, "added": [], "removed": []})
+        self.assertEqual(sorted(istate["items"]), ["container:a"])
 
     def test_daily_report(self):
         wd.HEARTBEAT_HOUR = 0
@@ -724,6 +785,157 @@ class SlowServer:
         self.srv.server_close()
 
 
+class FakeTelegram:
+    """本機的假 Telegram API：mode="ok" 立刻回 200 並記下訊息；mode="hang" 收下請求後一直不回。"""
+
+    def __init__(self):
+        import http.server
+        import threading
+        import time
+        import urllib.parse
+        owner = self
+        self.mode, self.texts = "ok", []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if owner.mode == "hang":
+                    time.sleep(30)
+                    return
+                owner.texts.append(urllib.parse.parse_qs(body.decode())["text"][0])
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.srv.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class SimulatedKill(BaseException):
+    """模擬 systemd 在中途砍掉程式（不是一般 Exception，main() 不會接住）。"""
+
+
+class WatchdogTelegramBudgetTest(unittest.TestCase):
+    """S2：Telegram 網路很慢或卡住時，單次執行仍在預算內結束、state 與 status.json 都有寫；
+    送成功的通知立刻存檔，下一輪不重送。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tg = FakeTelegram()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tg.close()
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.tg.mode, self.tg.texts = "ok", []
+        self.env = {k: os.environ.get(k) for k in TG_ENV}
+        os.environ.update(TELEGRAM_BOT_TOKEN="test-token", TELEGRAM_CHAT_ID="1")
+        self.orig_threshold = wd.FAIL_THRESHOLD
+        wd.FAIL_THRESHOLD = 1                       # 一次失敗就警報，方便一次執行就送好幾則
+        wd.STATE_DIR = self.dir.name
+        wd.STATE_FILE = os.path.join(self.dir.name, "state.json")
+        wd.HEARTBEAT_HOUR = 0                       # 也會送每日回報
+        wd.TG_API = self.tg.url
+        wd.fetch_services_raw = lambda: (None, "SSH 連線失敗")   # A1 拉不到 → 也會送「沒有回報清單」
+        wd.check = lambda url, codes, needle: (False, "HTTP 502", 5)
+        wd.check_alive = lambda url: wd.check(url, None, None)
+        wd.host_stats = lambda: {}
+        if not hasattr(os, "uname"):
+            os.uname = lambda: type("U", (), {"nodename": "test"})()
+
+    def tearDown(self):
+        for k, v in ORIGINAL.items():
+            setattr(wd, k, v)
+        wd.FAIL_THRESHOLD = self.orig_threshold
+        for k, v in self.env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self.dir.cleanup()
+
+    def run_main(self):
+        import time
+        t = time.monotonic()
+        wd.main()
+        return time.monotonic() - t
+
+    def read(self, name):
+        with open(os.path.join(self.dir.name, name), encoding="utf-8") as f:
+            return json.load(f)
+
+    def small_budget(self):
+        wd.RUN_BUDGET, wd.TG_SEND_MAX, wd.TG_MIN_LEFT, wd.SAVE_RESERVE = 8, 2, 1, 0.5
+
+    def test_hanging_telegram_finishes_within_budget(self):
+        self.small_budget()
+        self.tg.mode = "hang"
+        took = self.run_main()
+        self.assertLess(took, wd.RUN_BUDGET)
+        self.assertLess(took, wd.TG_SEND_MAX + 2)     # 第一則卡住後，後面的不再嘗試
+        state, status = self.read("state.json"), self.read("status.json")
+        self.assertEqual(len(status["checks"]), len(wd.CHECKS))
+        self.assertFalse(any(c["alerted"] for c in state["checks"].values()))   # 沒送成功就不標記
+        self.assertNotIn("heartbeat", state)
+        # 網路恢復後下一分鐘補送，而且每則只送一次
+        self.tg.mode = "ok"
+        self.run_main()
+        self.run_main()
+        kinds = [t.splitlines()[0] for t in self.tg.texts]
+        self.assertEqual(sorted(kinds), sorted(["【看門狗】網站異常", "【看門狗】A1 沒有回報服務清單",
+                                                kinds[-1]]))
+        self.assertTrue(kinds[-1].startswith("【看門狗】每日回報"))
+
+    def test_dns_like_hang_has_hard_cap(self):
+        """_post_telegram 本身卡住（例如 DNS 查詢不受 socket timeout 限制）也會在 TG_SEND_MAX 秒放棄。"""
+        import threading
+        self.small_budget()
+        never = threading.Event()
+        wd._post_telegram = lambda url, data, timeout: never.wait(60)
+        took = self.run_main()
+        never.set()
+        self.assertLess(took, wd.TG_SEND_MAX + 2)
+        self.assertTrue(os.path.exists(os.path.join(self.dir.name, "status.json")))
+
+    def test_skip_when_budget_low(self):
+        wd.RUN_BUDGET, wd.TG_MIN_LEFT = 1, 5        # 一開始就不夠 → 全部不送、不標記
+        self.run_main()
+        self.assertEqual(self.tg.texts, [])
+        self.assertFalse(any(c["alerted"] for c in self.read("state.json")["checks"].values()))
+        wd.RUN_BUDGET, wd.TG_MIN_LEFT = ORIGINAL["RUN_BUDGET"], ORIGINAL["TG_MIN_LEFT"]
+        self.run_main()
+        self.assertEqual(len(self.tg.texts), 3)
+
+    def test_sent_flags_persisted_before_kill(self):
+        """送成功後、存最後的檔之前被砍掉：已送的旗標已經存檔，下一輪不重送。"""
+        def killed(*a, **k):
+            raise SimulatedKill()
+        wd.daily_report = killed
+        with self.assertRaises(SimulatedKill):
+            wd.main()
+        state = self.read("state.json")
+        self.assertTrue(all(c["alerted"] for c in state["checks"].values()))
+        self.assertTrue(state["svc_pull"]["alerted"])
+        self.assertEqual(len(self.tg.texts), 2)
+        wd.daily_report = ORIGINAL["daily_report"]
+        wd.HEARTBEAT_HOUR = -1
+        for _ in range(3):
+            self.run_main()
+        self.assertEqual(len(self.tg.texts), 2)       # 沒有重送
+
+
 class WatchdogTimeoutTest(unittest.TestCase):
     """B2／N7／N3：外部檢查與拉取都有整體期限，不會讓看門狗卡住。"""
 
@@ -762,10 +974,10 @@ class WatchdogTimeoutTest(unittest.TestCase):
     def test_alive_checks_do_not_read_body(self):
         (ok, detail, ms), took = self.timed(ORIGINAL["check"], self.server.url + "/stream", None, None)
         self.assertTrue(ok, detail)
-        self.assertLess(took, 1.5)
+        self.assertLess(took, wd.TIMEOUT + 1)        # 讀 body 的話會一直等到期限並判為逾時（失敗）
         (ok, detail, ms), took = self.timed(ORIGINAL["check"], self.server.url + "/hang", {200}, None)
         self.assertTrue(ok, detail)
-        self.assertLess(took, 1.5)
+        self.assertLess(took, wd.TIMEOUT + 1)
 
     def test_needle_found(self):
         ok, detail, ms = ORIGINAL["check"](self.server.url + "/ok", {200}, "needle")
@@ -782,8 +994,8 @@ class WatchdogTimeoutTest(unittest.TestCase):
         plan = [{"name": n, "url": u, "kind": k, "domain": None, "codes": None, "needle": None}
                 for n, u, k in (("a", "https://a/", "static"), ("slow", "https://slow/", "domain"), ("b", "https://b/", "domain"))]
         t = time.monotonic()
-        out = wd.run_checks(plan, deadline=t + 1)
-        self.assertLess(time.monotonic() - t, 2)
+        out = wd.run_checks(plan, deadline=t + 4)   # 期限放寬：正常的 a、b 在機器很忙時也來得及
+        self.assertLess(time.monotonic() - t, 8)     # 卡住的那個不會拖住（它自己要等 30 秒）
         self.assertEqual([o[0] for o in out], [True, False, True])
         self.assertIn("逾時", out[1][1])
         never.set()

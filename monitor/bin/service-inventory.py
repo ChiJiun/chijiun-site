@@ -72,7 +72,7 @@ INSPECT_FORMAT = (
 # ---------- 設定檔 ----------
 def load_config(path=CONFIG_PATH):
     """讀人工補充的設定；檔案不存在或格式不對都回傳空設定，不影響盤點。"""
-    cfg = {"names": {}, "projects": {}, "ignore": [], "ignore_domains": [], "systemd": [], "extra_urls": []}
+    cfg = {"names": {}, "projects": {}, "ignore": [], "ignore_images": [], "ignore_domains": [], "systemd": [], "extra_urls": []}
     try:
         with open(path, encoding="utf-8") as f:
             raw = json.load(f)
@@ -86,7 +86,7 @@ def load_config(path=CONFIG_PATH):
     for key in ("names", "projects"):
         if isinstance(raw.get(key), dict):
             cfg[key] = raw[key]
-    for key in ("ignore", "ignore_domains", "systemd"):
+    for key in ("ignore", "ignore_images", "ignore_domains", "systemd"):
         if isinstance(raw.get(key), list):
             cfg[key] = [str(x) for x in raw[key] if isinstance(x, str) and x.strip()]
     for item in raw.get("extra_urls") or []:
@@ -541,7 +541,10 @@ def build(now, cfg, state, raw_containers, docker_err, domains, caddy_err, units
         problems.append({"status": "bad", "name": "Docker", "note": f"讀不到容器清單（{docker_err}），容器狀態未知"})
     else:
         rows = [normalize_container(r) for r in raw_containers]
-        rows = [c for c in rows if c["name"] and not ignored(c["name"], cfg["ignore"])]
+        # ignore 比對容器名稱；ignore_images 比對映像（不含 digest，例如 "twmc:*"），排程用 docker run --rm
+        # 啟動的隨機名稱容器只能靠映像排除。符合的容器完全不列入（不標新發現、不進摘要、不通知）。
+        rows = [c for c in rows if c["name"] and not ignored(c["name"], cfg["ignore"])
+                and not ignored(c["image"], cfg.get("ignore_images") or [])]
         sts = reconcile("container", {c["name"]: 1 for c in rows}, state, now)
         for c in sorted(rows, key=lambda c: (c["project"] == "", c["project"], c["name"])):
             st = sts[c["name"]]

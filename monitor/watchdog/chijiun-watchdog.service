@@ -20,6 +20,7 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 MemoryMax=100M
-# 最後保底：程式本身有整體期限（拉清單 20 秒、外部檢查合計 25 秒），萬一還是卡住，55 秒就砍掉，
+# 最後保底：程式本身把每次執行控制在約 48 秒內（拉清單 15 秒、外部檢查合計 20 秒、Telegram 每則 8 秒且
+# 失敗一次就不再送，送成功立刻存檔），正常不會碰到；萬一還是卡住，55 秒就砍掉，
 # 讓 timer 下一分鐘照常觸發（oneshot 預設沒有期限，卡住會讓 timer 永遠不再觸發）。
 TimeoutStartSec=55

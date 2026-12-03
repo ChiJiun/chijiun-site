@@ -42,9 +42,19 @@ CHECKS = [
 ]
 
 TIMEOUT = int(os.environ.get("CHECK_TIMEOUT", "15"))
-# 所有外部檢查合計的期限：超過還沒結束的記為逾時，不再等它（避免單一網站卡住整個看門狗）。
-# systemd 單元另有 TimeoutStartSec=55 當最後保底；這裡加上拉清單的 20 秒仍在 55 秒內。
-CHECKS_DEADLINE = int(os.environ.get("CHECKS_DEADLINE", str(TIMEOUT + 10)))
+# 時間預算（systemd 單元的 TimeoutStartSec=55 是最後保底，程式自己要在那之前結束並存好檔）：
+#   拉清單最多 SVC_FETCH_TIMEOUT(15) 秒 → 外部檢查合計最多 CHECKS_DEADLINE(20) 秒 → 剩下的給 Telegram 與存檔。
+#   整次執行預算 RUN_BUDGET(48) 秒；Telegram 每則最多 TG_SEND_MAX(8) 秒，剩不到 TG_MIN_LEFT 秒就不送，
+#   一則送失敗後同一次執行不再送（下一分鐘重試），最後保留 SAVE_RESERVE 秒寫 state.json 與 status.json。
+CHECKS_DEADLINE = int(os.environ.get("CHECKS_DEADLINE", str(TIMEOUT + 5)))
+RUN_BUDGET = 48
+TG_SEND_MAX = 8
+TG_MIN_LEFT = 4
+SAVE_RESERVE = 2
+TG_API = "https://api.telegram.org"
+RUN = {"started": None, "tg_down": False}
+OUTBOX_KEEP = 6 * 3600          # 送不出去的恢復／移除訊息最多保留這麼久
+OUTBOX_MAX = 30
 CHECK_WORKERS = 12
 BODY_LIMIT = 200_000
 FAIL_THRESHOLD = int(os.environ.get("FAIL_THRESHOLD", "3"))
@@ -61,7 +71,7 @@ SVC_KEY = os.environ.get("SVC_KEY") or os.path.join(os.environ.get("CREDENTIALS_
 SVC_KNOWN_HOSTS = os.environ.get("SVC_KNOWN_HOSTS", "/etc/chijiun-watchdog/svc_known_hosts")
 SVC_STALE = int(os.environ.get("SVC_STALE", "300"))        # 清單超過這麼久沒更新就算過期
 SVC_MAX_BYTES = 1_000_000
-SVC_FETCH_TIMEOUT = 20
+SVC_FETCH_TIMEOUT = 15
 MAX_DOMAINS, MAX_EXTRA = 40, 20
 NOTIFIED_KEEP = 30 * 86400
 NOTIFIED_MAX = 500              # 「已通知過的新服務」最多記這麼多筆，超過刪最舊的
@@ -168,20 +178,93 @@ def check_alive(url):
     return check(url, None, None)
 
 
+def time_left():
+    """這次執行還剩多少秒（RUN_BUDGET 減掉已經用掉的）。main() 還沒開始計時時當作無限。"""
+    if RUN["started"] is None:
+        return float("inf")
+    return RUN_BUDGET - (time.monotonic() - RUN["started"])
+
+
+def _post_telegram(url, data, timeout):
+    urllib.request.urlopen(url, data=data, timeout=timeout).read(65536)
+
+
 def send_telegram(text):
+    """送出一則 Telegram，回傳是否確定送成功。
+
+    單則有硬性總時限：在 daemon 執行緒裡送，最多等 TG_SEND_MAX 秒（DNS 卡住也一樣）；
+    這次執行剩不到 TG_MIN_LEFT 秒就不送；同一次執行裡有一則送失敗，後面的都先不送（多半是網路有問題），
+    全部留到下一分鐘重試（呼叫端只在送成功時才標記已通知）。
+    """
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat:
         print("[未設定 Telegram，只寫日誌]", text.replace("\n", " | "))
         return False
-    data = urllib.parse.urlencode({"chat_id": chat, "text": text[:3900], "disable_web_page_preview": "true"}).encode()
-    try:
-        urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", data=data, timeout=10).read(65536)
-        print("已送出 Telegram：" + " | ".join(text.splitlines()[:2])[:160])   # 日誌留一筆，方便事後核對發過什麼
-        return True
-    except Exception as e:  # noqa: BLE001  錯誤訊息可能含 token，只印型別
-        print(f"Telegram 發送失敗：{type(e).__name__}", file=sys.stderr)
+    first = " | ".join(text.splitlines()[:2])[:160]
+    if RUN["tg_down"]:
+        print("略過 Telegram（這次執行先前送出失敗，下一分鐘再試）：" + first)
         return False
+    left = time_left()
+    if left < TG_MIN_LEFT:
+        print(f"略過 Telegram（這次執行只剩 {max(0, int(left))} 秒，下一分鐘再試）：" + first)
+        return False
+    cap = min(TG_SEND_MAX, left - SAVE_RESERVE)
+    data = urllib.parse.urlencode({"chat_id": chat, "text": text[:3900], "disable_web_page_preview": "true"}).encode()
+    result = {}
+
+    def worker():
+        try:
+            _post_telegram(f"{TG_API}/bot{token}/sendMessage", data, cap)
+            result["ok"] = True
+        except Exception as e:  # noqa: BLE001  錯誤訊息可能含 token，只記型別
+            result["err"] = type(e).__name__
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    t.join(cap)
+    if result.get("ok"):
+        print("已送出 Telegram：" + first)   # 日誌留一筆，方便事後核對發過什麼
+        return True
+    RUN["tg_down"] = True
+    print(f"Telegram 發送失敗：{result.get('err') or f'{cap:.0f} 秒內沒有完成'}", file=sys.stderr)
+    return False
+
+
+def persist(state):
+    """送出成功後立刻存檔，避免存檔前被砍掉、下一分鐘重送同一則。"""
+    try:
+        save_state(state)
+    except OSError as e:
+        print(f"存檔失敗：{type(e).__name__}", file=sys.stderr)
+
+
+def notify(state, text, on_sent=None):
+    """送出通知；成功才執行 on_sent（標記已通知）並立刻存檔。回傳是否送成功。"""
+    if not send_telegram(text):
+        return False
+    if on_sent:
+        on_sent()
+    persist(state)
+    return True
+
+
+def queue_info(state, lines, now_ts):
+    """恢復、移除這類「告知」訊息先放進 outbox，最後合併成一則送出；送不出去就留到下一分鐘。"""
+    box = [x for x in as_list(state.get("outbox")) if isinstance(x, dict) and isinstance(x.get("t"), int)
+           and now_ts - x["t"] < OUTBOX_KEEP]
+    box += [{"t": now_ts, "line": line} for line in lines]
+    state["outbox"] = box[-OUTBOX_MAX:]
+
+
+def flush_info(state):
+    box = [x for x in as_list(state.get("outbox")) if isinstance(x, dict)]
+    if box and not (os.environ.get("TELEGRAM_BOT_TOKEN", "").strip() and os.environ.get("TELEGRAM_CHAT_ID", "").strip()):
+        print("[未設定 Telegram，只寫日誌]", " | ".join(clean(x.get("line"), 300) for x in box))
+        state["outbox"] = []          # 沒設定 Telegram 時只寫一次日誌，不每分鐘重複
+    elif box:
+        notify(state, "【看門狗】\n" + "\n".join(clean(x.get("line"), 300) for x in box),
+               on_sent=lambda: state.update(outbox=[]))
 
 
 def load_state():
@@ -246,6 +329,7 @@ def fetch_services_raw():
     try:
         with tempfile.TemporaryFile() as errf:
             p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errf)
+            fetch_started = time.monotonic()
             timer = threading.Timer(SVC_FETCH_TIMEOUT, kill)
             timer.start()
             try:
@@ -254,7 +338,7 @@ def fetch_services_raw():
                     p.kill()
                     p.wait(timeout=5)
                     return None, "內容太大"
-                code = p.wait(timeout=SVC_FETCH_TIMEOUT)
+                code = p.wait(timeout=max(1, SVC_FETCH_TIMEOUT - (time.monotonic() - fetch_started)))
             finally:
                 timer.cancel()
                 p.stdout.close()
@@ -400,7 +484,8 @@ def run_checks(plan, deadline=None):
     用 daemon 執行緒而不是 ThreadPoolExecutor：卡住的檢查不會讓程式結束時還在等它
     （ThreadPoolExecutor 在程式結束時會等所有工作做完）。寫死的檢查排在最前面，最先開始跑。
     """
-    deadline = time.monotonic() + CHECKS_DEADLINE if deadline is None else deadline
+    if deadline is None:   # 也不能吃掉後面送 Telegram 與存檔的時間
+        deadline = time.monotonic() + max(1, min(CHECKS_DEADLINE, time_left() - TG_SEND_MAX - SAVE_RESERVE - 3))
     outcomes = [None] * len(plan)
     lock, queue = threading.Lock(), list(range(len(plan)))
 
@@ -479,11 +564,10 @@ def process_services(state, inv, hm, now_ts):
         if svc[key].get("alerted"):
             up.append(f"ℹ️ {svc[key].get('show') or key} 已從 A1 移除，不再追蹤")
         del svc[key]
-    if down and send_telegram("【看門狗】VM 上的服務異常\n" + "\n".join(down) + "\n（來自 A1 的服務盤點）"):
-        for st in mark:
-            st["alerted"] = True
-    if up:
-        send_telegram("【看門狗】\n" + "\n".join(up))
+    if down:
+        notify(state, "【看門狗】VM 上的服務異常\n" + "\n".join(down) + "\n（來自 A1 的服務盤點）",
+               on_sent=lambda: [st.update(alerted=True) for st in mark])
+    queue_info(state, up, now_ts)
 
     # 新服務：每個只通知一次，送出成功才記下來。A1 的盤點程式要連續 3 次都看到才會標 new，
     # 所以這裡看到 new 就可以直接通知；另外限制每小時最多 NEW_NOTIFY_PER_HOUR 則，避免異常情況洗版。
@@ -494,14 +578,18 @@ def process_services(state, inv, hm, now_ts):
                 extra = "（只做轉址或已設定忽略，不做外部檢查）" if it.get("skip") else "（已自動加入外部檢查）"
             fresh_new.append((it["key"], f"🆕 {it['label']} {it['show']}{extra}"))
     sent_times = [t for t in as_list(state.get("svc_new_sent")) if isinstance(t, int) and now_ts - t < 3600]
-    if fresh_new and len(sent_times) >= NEW_NOTIFY_PER_HOUR:
-        print(f"新服務通知已達每小時 {NEW_NOTIFY_PER_HOUR} 則上限，{len(fresh_new)} 個新服務稍後再通知")
-    elif fresh_new and send_telegram("【看門狗】發現新服務\n" + "\n".join(line for _, line in fresh_new[:20])
-                                     + "\n已自動納入監控，如需補充網址請告訴我。"):
+    state["svc_new_sent"] = sent_times
+
+    def mark_new():
         sent_times.append(now_ts)
         for key, _ in fresh_new[:20]:
             notified[key] = now_ts
-    state["svc_new_sent"] = sent_times
+
+    if fresh_new and len(sent_times) >= NEW_NOTIFY_PER_HOUR:
+        print(f"新服務通知已達每小時 {NEW_NOTIFY_PER_HOUR} 則上限，{len(fresh_new)} 個新服務稍後再通知")
+    elif fresh_new:
+        notify(state, "【看門狗】發現新服務\n" + "\n".join(line for _, line in fresh_new[:20])
+               + "\n已自動納入監控，如需補充網址請告訴我。", on_sent=mark_new)
     for key in [k for k, t in notified.items() if not isinstance(t, int) or now_ts - t > NOTIFIED_KEEP]:
         del notified[key]
     for key in sorted(notified, key=notified.get)[:max(0, len(notified) - NOTIFIED_MAX)]:
@@ -523,11 +611,11 @@ def daily_report(state, now, plan, checks, inv, svc_ok, configured, pull_err):
         lines.append("過去 24 小時新增：" + ("、".join(inv["added"]) or "無") + "；消失：" + ("、".join(inv["removed"]) or "無"))
     elif configured:
         lines.append(f"VM 上的服務：A1 沒有回報服務清單（{pull_err}）")
-    if send_telegram("\n".join(lines)):
-        state["heartbeat"] = today
+    notify(state, "\n".join(lines), on_sent=lambda: state.update(heartbeat=today))
 
 
 def main():
+    RUN.update(started=time.monotonic(), tg_down=False)
     state = load_state()
     checks = state.get("checks") if isinstance(state.get("checks"), dict) else {}
     state["checks"] = checks
@@ -571,11 +659,10 @@ def main():
 
     print(" ; ".join(summary))
     # 通知沒送成功（沒設定或 Telegram 暫時失敗）就不標記已警報，下一分鐘會再試
-    if down and send_telegram("【看門狗】網站異常\n" + "\n".join(down) + "\n（來自站外檢查）"):
-        for st in mark:
-            st["alerted"] = True
-    if up:
-        send_telegram("【看門狗】\n" + "\n".join(up))
+    if down:
+        notify(state, "【看門狗】網站異常\n" + "\n".join(down) + "\n（來自站外檢查）",
+               on_sent=lambda: [st.update(alerted=True) for st in mark])
+    queue_info(state, up, now_ts)
 
     # --- 3. 服務清單：內容處理出錯也當成「拉不到清單」，state 與 status 一定會存檔 ---
     svc_ok = fresh
@@ -591,11 +678,14 @@ def main():
         since, fails = pull.get("since") or hm, pull.get("fails", 0) + 1
         event = track(pull, not svc_ok, hm)
         if event == "alert":
-            if send_telegram(f"【看門狗】A1 沒有回報服務清單\n🔴 自 {since} 起連續 {fails} 次：{pull_err}\n"
-                             "可能是 A1 停機、盤點程式停了，或私有網路不通。這段期間無法得知容器是否正常。"):
-                pull["alerted"] = True
+            notify(state, f"【看門狗】A1 沒有回報服務清單\n🔴 自 {since} 起連續 {fails} 次：{pull_err}\n"
+                   "可能是 A1 停機、盤點程式停了，或私有網路不通。這段期間無法得知容器是否正常。",
+                   on_sent=lambda: pull.update(alerted=True))
         elif event == "recovered":
-            send_telegram("【看門狗】\n✅ A1 的服務清單已恢復回報")
+            queue_info(state, ["✅ A1 的服務清單已恢復回報"], now_ts)
+
+    # 恢復、移除這類告知訊息合併成一則送出（送不出去就留到下一分鐘）
+    flush_info(state)
 
     # --- 4. 每日回報 ---
     try:
