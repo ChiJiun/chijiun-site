@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-Hant" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>把 DevSpace 的 MCP 接上 Gemini：為什麼接、怎麼接、我的設定 · 翁祺鈞</title>
+    <meta name="description" content="延續 DevSpace 與 ChatGPT 那篇：為什麼要用 MCP 讓模型操作專案、怎麼讓 Gemini 連上（包含要求填 OAuth 用戶端 ID 的原因與解法），以及我自己的本機與雲端主機設定。" />
+    <meta property="og:title" content="把 DevSpace 的 MCP 接上 Gemini：為什麼接、怎麼接、我的設定" />
+    <meta property="og:description" content="Gemini 連 MCP 時註冊失敗的排查、Cloudflare Tunnel 與開機自動啟動的做法。" />
+    <meta property="og:type" content="article" />
+    <meta property="og:url" content="https://chijiun.com/blog/devspace-gemini-local.html" />
+    <meta name="theme-color" content="#0c0c0b" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230c0c0b'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='sans-serif' font-size='16' font-weight='700' fill='%23ffa028'%3ECJ%3C/text%3E%3C/svg%3E" />
+    <script>
+      try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}
+    </script>
+    <link rel="stylesheet" href="../styles.css?v=b8bee3f4" />
+    <link rel="stylesheet" href="blog.css?v=81d61f18" />
+  </head>
+  <body class="blog">
+    <a class="skip" href="#main">跳到主要內容</a>
+
+    <nav class="nav" aria-label="主選單">
+      <a class="brand" href="../">Chi-Jiun<span>.</span></a>
+      <a class="sec" href="../#research">研究</a>
+      <a class="sec" href="../#experience">經歷</a>
+      <a class="sec" href="../#projects">作品</a>
+      <a class="sec cur" href="./" aria-current="page">文章</a>
+      <button id="theme" type="button" aria-label="切換深色或淺色">◐</button>
+    </nav>
+
+    <main id="main" class="blog-wrap">
+      <a class="back" href="./">← 全部文章</a>
+
+      <article class="post">
+        <header>
+          <h1 id="top">把 DevSpace 的 MCP 接上 Gemini：為什麼接、怎麼接、我的設定</h1>
+          <time class="post-meta" datetime="2026-12-04">2026-12-04</time>
+          <p class="lead">上一篇（<a href="devspace-vm-chatgpt.html">把 DevSpace 搬到雲端主機，用 ChatGPT 操作專案</a>）講部署。這篇講的是：同一個 MCP 怎麼接給 Gemini，以及我為什麼要接。</p>
+        </header>
+
+        <div class="callout warn">
+          <p><strong>實測範圍。</strong>下面的註冊失敗排查、Cloudflare Tunnel、登入後自動啟動都是我實際做過並驗證的。Gemini 授權後呼叫工具也已經成功。Gemini 的介面與額度規則會變，以官方為準。</p>
+        </div>
+
+        <h2 id="why">為什麼要這個 MCP</h2>
+        <p>AI 模型本身只能聊天，要讓它真的幫我寫程式，得讓它讀得到專案檔案、改得了檔案、跑得了指令。MCP 是讓模型呼叫外部工具的通用協定，DevSpace（<a href="https://github.com/Waishnav/devspace" target="_blank" rel="noopener">Waishnav/devspace</a>）是一個開源的 MCP 伺服器，提供的就是這組「讀檔、改檔、跑指令」的工具。</p>
+        <p>它不綁特定模型。我一開始是接給 ChatGPT（上一篇），現在改接 Gemini，原因是額度：</p>
+        <ul>
+          <li>上一篇引用的 OpenAI 說明中心寫明，2026 年 12 月起 ChatGPT 與 Codex 共用用量額度、改以 token 計算，也就是聊天和寫程式吃同一份。</li>
+          <li>Google 這邊則是把 Gemini 與 Antigravity 分開：Antigravity 有自己的額度與刷新週期（<a href="https://antigravity.google/docs/plans" target="_blank" rel="noopener">方案說明</a>），Android Authority 的<a href="https://androidauthority.com/gemini-antigravity-limits-increased-3670209" target="_blank" rel="noopener">報導</a>也提到調高的限制只套用在 Antigravity。官方沒有逐項比較兩邊的額度，各方案的實際數字以帳號設定頁顯示為準。</li>
+        </ul>
+        <p>所以讓 Gemini 也能操作專案，等於多一份可以拿來寫程式的額度。我現在沒在用 ChatGPT，但同一個 MCP 之後要接回去也行：每個用戶端連線時會各自註冊、各自授權，互不影響。</p>
+
+        <h2 id="connect">怎麼串接</h2>
+        <p>需要兩件事：DevSpace 有一個公開的 HTTPS 網址，以及在 Gemini 把這個網址加進去。</p>
+
+        <h3 id="url">1. 公開網址</h3>
+        <p>雲端主機的做法（Caddy 加 Cloudflare）見上一篇。如果 DevSpace 跑在自己的電腦，我用 Cloudflare Tunnel：電腦主動往外連到 Cloudflare，不用開路由器的連接埠，網址是自己的網域，不再需要 ngrok。前提是網域已在 Cloudflare，電腦已裝好 <code>cloudflared</code>。</p>
+<pre><code>cloudflared tunnel login
+cloudflared tunnel create devspace-local
+cloudflared tunnel route dns devspace-local local.&lt;你的網域&gt;</code></pre>
+        <p><code>tunnel login</code> 會開瀏覽器，要自己登入並選網域。<code>tunnel create</code> 產生的憑證 JSON 等同通道的密碼，不要外流。接著寫 <code>~/.cloudflared/config.yml</code>，並把 DevSpace 的對外網址改成新的：</p>
+<pre><code>protocol: http2
+tunnel: &lt;通道 ID&gt;
+credentials-file: C:\Users\&lt;你&gt;\.cloudflared\&lt;通道 ID&gt;.json
+ingress:
+  - hostname: local.&lt;你的網域&gt;
+    service: http://127.0.0.1:7676
+  - service: http_status:404</code></pre>
+<pre><code>devspace config set publicBaseUrl https://local.&lt;你的網域&gt;
+cloudflared tunnel run devspace-local</code></pre>
+        <p>驗證：<code>https://local.&lt;你的網域&gt;/.well-known/oauth-authorization-server</code> 回 200 就通了。回 502 是通道有連上但 DevSpace 沒在聽；回 530 或 1033 是通道本身沒連上。</p>
+        <p><code>protocol: http2</code> 是我後來加的：預設的 QUIC 在我這台電腦上常出現「no recent network activity」逾時並重新連線。改成 http2 之後，我連續測 12 次公開網址全部成功。這是我這台電腦的網路狀況，你的不一定需要。</p>
+
+        <h3 id="gemini">2. 在 Gemini 加入</h3>
+        <p>Gemini 的「連線至 MCP 伺服器」畫面：貼上 <code>https://…/mcp</code>，「用戶端 ID」與「用戶端密鑰」留空，按「繼續」，之後會跳出 DevSpace 的授權頁，輸入 Owner 密碼。</p>
+
+        <h4 id="fail">我卡在「無法自動向這個伺服器註冊」</h4>
+        <p>畫面紅字要我填 OAuth 用戶端 ID 和密鑰。我一開始以為 DevSpace 該有一組固定的值，看原始碼才知道沒有：DevSpace 用的是動態用戶端註冊，用戶端 ID 是連線當下才自動產生的，不是預先設定好的固定值。那兩欄是 Gemini 自動註冊失敗後給你手填的備案，Owner 密碼也不是 OAuth 密鑰，不要填進去。</p>
+        <p>真正的原因是：DevSpace 只接受特定網域的 OAuth 重新導向網址（預設 <code>chatgpt.com</code>、<code>localhost</code>、<code>127.0.0.1</code>），Gemini 的網域不在裡面，註冊被拒。ChatGPT 不會碰到，因為它的網域本來就在預設名單裡。</p>
+        <p>排查時我踩了一個坑：只放行畫面上「複製重新導向 URI」的那個網域，還是失敗。我在主機上用 <code>tcpdump</code> 看本機回送介面，才發現 Gemini 一次送了三個網域、六個重新導向網址，而 DevSpace 要求全部都在名單內才會註冊。三個都要加：</p>
+<pre><code>DEVSPACE_OAUTH_ALLOWED_REDIRECT_HOSTS=chatgpt.com,localhost,127.0.0.1,oauth-redirect.googleusercontent.com,oauth-redirect-sandbox.googleusercontent.com,oauth-redirect-test.googleusercontent.com</code></pre>
+        <p>設在環境變數後重啟 DevSpace，可以用 <code>curl</code> 模擬註冊來驗證，回 201 就會通過：</p>
+<pre><code>curl -s -o /dev/null -w "%{http_code}\n" -X POST https://&lt;你的網址&gt;/register \
+  -H "content-type: application/json" \
+  -d '{"client_name":"Google","redirect_uris":["https://oauth-redirect.googleusercontent.com/r/x","https://oauth-redirect-sandbox.googleusercontent.com/r/x","https://oauth-redirect-test.googleusercontent.com/r/x"],"response_types":["code"],"grant_types":["authorization_code","refresh_token"],"token_endpoint_auth_method":"client_secret_post"}'</code></pre>
+        <p>授權頁要輸入的是<strong>該台</strong>的 Owner 密碼，只貼值本身，不要連同 <code>DEVSPACE_OAUTH_OWNER_TOKEN=</code> 一起貼，兩台的密碼也不同。</p>
+
+        <h2 id="mine">我的情況</h2>
+        <p>我跑兩個 DevSpace，網址不同、能碰到的範圍不同：</p>
+        <table>
+          <thead><tr><th></th><th>雲端主機</th><th>我的電腦</th></tr></thead>
+          <tbody>
+            <tr><td>可操作範圍</td><td>整台主機（<code>DEVSPACE_ALLOWED_ROOTS=/</code>），實際能做什麼取決於低權限使用者與 systemd 沙箱</td><td><code>C:\</code>、<code>D:\</code>，以及整個 WSL Ubuntu</td></tr>
+            <tr><td>可用時間</td><td>24 小時</td><td>電腦開機並登入時</td></tr>
+          </tbody>
+        </table>
+        <p>兩台的範圍我都開得很大：電腦那台等於把整顆磁碟交給模型，雲端主機那台則受限於它以低權限使用者執行（沒有 sudo），以及 systemd 的沙箱設定。真正的技術限制就是 <code>allowedRoots</code> 加上執行身分，不需要這麼大的話，縮到專案資料夾比較保險。要開放 WSL，是在 <code>allowedRoots</code> 加上 <code>\\wsl.localhost\&lt;發行版名稱&gt;\</code>，工作目錄用同樣格式的路徑，DevSpace 會改用 <code>wsl.exe</code> 在該發行版裡執行指令。</p>
+
+        <h3 id="auto">自動啟動</h3>
+        <p>我不想每次手動啟動。做法是一支腳本：7676 沒在聽就啟動 DevSpace，<code>cloudflared</code> 沒在跑就啟動它，都在跑就不動，再用工作排程執行，觸發條件是登入時與每 5 分鐘一次。排程的動作用 <code>wscript</code> 呼叫腳本，目的是不顯示視窗；也要設定電池模式也啟動，否則筆電用電池時排程可能不會跑。</p>
+        <p>實測：手動殺掉 DevSpace 與 <code>cloudflared</code> 後觸發排程，約 18 秒內兩者回來。通道也實際斷過一次，約 2 分鐘後自己重連、網址沒變。它是「登入後」啟動，不是開機；登出、關機或睡眠都會停掉。</p>
+        <p>注意：本機的 DevSpace 偶爾啟動後要等好幾分鐘才開始監聽連接埠，這段時間公開網址會回 502，等它起來即可。</p>
+
+        <h3 id="split">分工</h3>
+        <p>我的想法是依重要程度分：小問題直接問就好，不接工具；重要的討論與簡單的程式用 Gemini 加 MCP；重要的程式交給 Antigravity，用它那份獨立的額度。</p>
+
+        <h2 id="timeliness">時效性</h2>
+        <ul>
+          <li>Gemini 的自訂 MCP 連接畫面是 2026-12-04 的樣子，之後可能改。Google 送出的重新導向網域也可能增減，再失敗時可用同樣方法看實際請求。</li>
+          <li>Google 與 OpenAI 的額度規則都會變，這篇只記錄 2026-12-04 查到的概況。</li>
+        </ul>
+      </article>
+    </main>
+
+    <footer class="footer wrap">© 2026 翁祺鈞 Chi-Jiun Wong</footer>
+
+    <script src="toc.js?v=e5c090b1" defer></script>
+    <script>
+      document.getElementById('theme').addEventListener('click', () => {
+        const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+        document.documentElement.dataset.theme = next;
+        try { localStorage.setItem('theme', next); } catch {}
+      });
+    </script>
+  </body>
+</html>
