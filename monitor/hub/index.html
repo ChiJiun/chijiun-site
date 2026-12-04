@@ -127,21 +127,25 @@
   <p class="hint">VM 每分鐘自動盤點一次：有哪些程式（容器）在跑、對外有哪些網域。新部署的服務會自動出現在這裡，並由站外看門狗自動納入監控，出問題會用 Telegram 通知你。</p>
   <div class="card" id="inventory">讀取中…</div>
 
-  <h2>4. VM 現在的用量</h2>
+  <h2>4. Faucet 領取狀況</h2>
+  <p class="hint">VM 每天會自動去 faucet（免費發測試幣的網站）領測試幣，再把錢集中到同一個收款地址。這裡顯示每個領取排程最近一次有沒有跑、結果如何，以及收款地址現在有多少錢。超過預定時間沒有跑，站外看門狗會用 Telegram 通知你。</p>
+  <div class="card" id="faucets">讀取中…</div>
+
+  <h2>5. VM 現在的用量</h2>
   <p class="hint">這台是 Oracle 免費的 ARM 主機。數字越低代表越空閒，不是壞事。</p>
   <div class="card" id="usage">讀取中…</div>
 
-  <h2>5. 會不會被 Oracle 回收</h2>
+  <h2>6. 會不會被 Oracle 回收</h2>
   <p class="hint">Oracle 的規則：連續 7 天，CPU、記憶體、網路<strong>三項都低於 20%</strong>，閒置的免費主機可能被回收。只要<strong>任何一項</strong>高於 20% 就不會被判定閒置。</p>
   <div class="card" id="idle">讀取中…</div>
 
-  <h2>6. 一段時間內的變化（趨勢圖）</h2>
+  <h2>7. 一段時間內的變化（趨勢圖）</h2>
   <p class="hint">想知道「剛剛是不是變慢了」「昨天晚上有沒有異常」，看這裡。把滑鼠移到圖上（手機是手指按住）可以看到那個時間點的數字。</p>
   <div class="range" role="group" aria-label="時間範圍" id="range"></div>
   <p class="note" id="coverage"></p>
   <div class="stack" id="charts"></div>
 
-  <h2>7. 要看更細的細節，點這裡</h2>
+  <h2>8. 要看更細的細節，點這裡</h2>
   <p class="hint">這個頁面是把最重要的整理成白話。更細的內容在下面兩個工具。</p>
   <div class="links">
     <a class="big" href="/dashboard">
@@ -365,11 +369,12 @@
     let d, w = null;
     try {
       const r = await fetch("/overview/data/services.json", { cache: "no-store", credentials: "same-origin" });
-      if (r.status === 404) { box.innerHTML = `<span class="muted">還沒有服務清單（盤點程式還沒跑過，通常是剛安裝；請在 VM 上執行 monitor/install.sh）。</span>`; return ""; }
+      if (r.status === 404) { box.innerHTML = `<span class="muted">還沒有服務清單（盤點程式還沒跑過，通常是剛安裝；請在 VM 上執行 monitor/install.sh）。</span>`; $("faucets").innerHTML = `<span class="muted">還沒有服務清單，faucet 狀況也讀不到。</span>`; return ""; }
       if (!r.ok) throw new Error(r.status);
       d = await r.json();
       if (!d || typeof d.updated !== "number") throw new Error("format");
-    } catch (e) { box.innerHTML = `<span class="err">讀不到服務清單。</span>`; return ""; }
+    } catch (e) { box.innerHTML = `<span class="err">讀不到服務清單。</span>`; $("faucets").innerHTML = `<span class="err">讀不到服務清單，faucet 狀況也讀不到。</span>`; return ""; }
+    renderFaucets(d.faucets);
     try { const r = await fetch("/overview/data/watchdog.json", { cache: "no-store", credentials: "same-origin" }); if (r.ok) w = await r.json(); } catch (e) {}
 
     const arr = (x) => (Array.isArray(x) ? x : []);
@@ -433,6 +438,41 @@
     if (stale) return "VM 服務清單沒有更新";
     if (bad.length) return `VM 上的服務異常：${bad.map((i) => esc(i.title || i.name)).join("、")}`;
     return "";
+  }
+
+  // ----- Faucet 領取狀況（services.json 的 faucets 欄位，由 faucet-report.py 產生） -----
+  // 這裡只顯示；「沒有按時執行」與報告過期已經放進服務清單的 problems，會算進上面的異常與橫幅，不重複計算。
+  function renderFaucets(fc) {
+    const box = $("faucets"), arr = (x) => (Array.isArray(x) ? x : []);
+    if (!fc || typeof fc.updated !== "number") {
+      box.innerHTML = `<span class="muted">還沒有 faucet 領取狀況（chijiun-faucet-report.timer 還沒啟用或還沒跑過）。</span>`;
+      return;
+    }
+    const list = arr(fc.faucets), main = list.filter((f) => f.kind !== "check"), checks = list.filter((f) => f.kind === "check");
+    const worst = list.some((f) => f.status === "bad") || fc.stale ? "bad" : list.some((f) => f.status === "warn") ? "warn" : "ok";
+    const label = fc.stale ? "資料過期" : { ok: "都有按時執行", warn: "需要注意", bad: "有排程沒跑" }[worst];
+    const when = (t) => (typeof t === "number" ? fmtTime(t, true) : "沒有紀錄");
+    let html = `<h3 style="margin:0 0 8px">${main.length} 個領取排程<span class="pill ${worst}">${label}</span></h3>`;
+    if (fc.stale) html += `<div class="alertbox">faucet 狀況已經 ${Math.round((Date.now() / 1000 - fc.updated) / 60)} 分鐘沒有更新，下面是舊資料。請到 VM 上檢查 chijiun-faucet-report.timer。</div>`;
+    if (fc.error) html += `<p class="meaning err" style="margin:0 0 4px">讀不到排程狀態：${esc(fc.error)}</p>`;
+    if (fc.journal_note) html += `<p class="meaning" style="margin:0 0 4px">${esc(fc.journal_note)}。</p>`;
+    html += `<div class="svc-group"><h4>每天的領取與歸集</h4>` + main.map((f) => {
+      const extra = [`排程：${f.schedule || "未知"}`, `上次執行：${when(f.last_run)}（${f.outcome || "未知"}）`];
+      if (typeof f.claimed === "number") extra.push(f.kind === "sweep" ? `歸集了 ${f.claimed} 個地址` : `領到 ${f.claimed}${typeof f.expected === "number" ? `／${f.expected}` : ""} 筆`);
+      if (f.key === "celo") extra.push(`最近一次 10 筆全部領完：${when(f.last_success)}`);
+      if (arr(f.daily).length) extra.push(`近 7 天每天成功筆數：${arr(f.daily).map((d) => `${String(d.date).slice(5).replace("-", "/")} ${Number(d.ok) || 0}`).join("、")}`);
+      return svcRow({ name: f.title || f.unit, status: f.status, note: f.note }, extra);
+    }).join("") + `</div>`;
+    if (checks.length) html += `<div class="svc-group"><h4>自動檢查（每 5 分鐘確認一次 faucet 有沒有完成、登入是否過期）</h4>` +
+      checks.map((f) => svcRow({ name: f.title || f.unit, status: f.status, note: f.note }, [`上次執行：${when(f.last_run)}（${f.outcome || "未知"}）`])).join("") + `</div>`;
+    const bal = arr(fc.balances);
+    if (bal.length) html += `<div class="svc-group"><h4>收款地址 ${esc(fc.address || "")} 的餘額（每小時查一次）</h4>` + bal.map((b) => {
+      if (b.error || b.balance == null) return svcRow({ name: b.label, status: "warn", note: `查不到（公開的查詢服務沒有回應，稍後會再查）` }, [], "查不到");
+      const ch = (v) => (v == null ? "資料還不夠" : `${v} ${b.symbol}`);
+      return svcRow({ name: `${b.label}：${b.balance} ${b.symbol}`, status: "ok", note: `跟 24 小時前比：${ch(b.change_24h)}` }, [`跟 7 天前比：${ch(b.change_7d)}`, `查詢時間：${when(b.checked)}`], "已查到");
+    }).join("") + `</div>`;
+    html += `<p class="meaning" style="margin-top:12px">注意：「餘額變化」是收款地址現在的餘額減去之前的餘額，會包含歸集進來的錢、轉出去的錢與手續費，<strong>不等於</strong> faucet 實際領到的數量。資料更新於 ${when(fc.updated)}。</p>`;
+    box.innerHTML = html;
   }
 
   // ----- 目前用量 -----

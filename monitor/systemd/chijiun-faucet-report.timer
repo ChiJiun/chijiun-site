@@ -1,0 +1,10 @@
+[Unit]
+Description=每 5 分鐘整理一次 faucet 領取狀況（餘額每小時查一次）
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

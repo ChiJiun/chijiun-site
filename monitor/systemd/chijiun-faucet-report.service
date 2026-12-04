@@ -1,0 +1,27 @@
+[Unit]
+Description=整理 faucet 領取狀況與收款地址餘額（給總覽頁與站外看門狗用）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# 程式由 root 複製到 /opt/chijiun-monitor 再執行，不直接跑 repo 裡的檔案（同 service-inventory）。
+ExecStart=/usr/bin/python3 -I /opt/chijiun-monitor/faucet-report.py
+# 沿用盤點用的系統使用者，但「不加」docker 群組：這支只需要 systemctl show、讀公開的收款地址、查公開 RPC。
+User=chijiun-inventory
+# 領取筆數要讀 systemd journal，目前「沒有」開放（需要使用者同意）。同意後的最小改法：
+#   在這個單元加一行 SupplementaryGroups=systemd-journal（只影響這個服務，不改使用者本身的群組）。
+# 沒有這個權限時，總覽頁會顯示「領取筆數需要讀取系統日誌的權限」，其餘照常。
+StateDirectory=chijiun-faucet
+RuntimeDirectory=chijiun-faucet
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+# 結果由 root 放到總覽頁與盤點程式讀得到的位置；先寫暫存檔再改名
+ExecStartPost=-+/bin/sh -c 'install -d -m 0755 /run/chijiun-hub && install -m 0644 /run/chijiun-faucet/faucet.json /run/chijiun-hub/.faucet.json.tmp && mv -f /run/chijiun-hub/.faucet.json.tmp /run/chijiun-hub/faucet.json'
+NoNewPrivileges=yes
+ProtectSystem=strict
+# 使用者的錢包工具（含金鑰的 .env）在 /home 底下；這個服務完全看不到 /home
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=100M
+TimeoutStartSec=50

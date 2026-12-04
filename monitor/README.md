@@ -194,6 +194,62 @@ python3 monitor/tests/test_services.py
 - Caddyfile 解析只認「一行一個指令、大括號獨立成字」的常見寫法；`import` 進來的其他檔案裡的站點不會被看到。
 - 網域外部檢查只確認「連得進來、不是 5xx」，不看內容；要比對內容的仍寫在 `watchdog.py` 的 `CHECKS`。
 
+## Faucet 領取狀況（`bin/faucet-report.py`）
+
+把 A1 上自動領測試幣的排程（`celo-faucet`、`google-sepolia-claim`、`ethereum-sepolia-sweep`，以及兩個每 5 分鐘的檢查 `celo-faucet-watchdog`、`faucet-auth-watchdog`）整理成白話狀態，顯示在總覽頁第 4 節、每日 Telegram 回報，並在「排程沒有按時執行」時通知。**全程唯讀，不會觸發任何 faucet 排程，也不改它們的程式或設定。**
+
+### 資料來源與流程
+
+`chijiun-faucet-report.timer`（每 5 分鐘）→ `faucet-report.py`（`User=chijiun-inventory`，不加 docker 群組，`ProtectHome=yes` 看不到 `/home`，因此碰不到錢包工具含金鑰的 `.env`）→ `/run/chijiun-faucet/faucet.json` → root 複製到 `/run/chijiun-hub/faucet.json` → 盤點程式把它整理進 `services.json` 的 `faucets` 欄位（新欄位，舊欄位不變；舊版看門狗會忽略它）→ 總覽頁與小主機看門狗都從 `services.json` 讀，不需要新的 SSH 權限。
+
+| 項目 | 來源 | 需要的權限 |
+|---|---|---|
+| 每個排程最近一次執行時間、結果（成功／失敗／逾時） | `systemctl show --timestamp=unix` | 不需要 |
+| Celo「最近一次 10 筆全部領完」的時間 | `/var/lib/celo-faucet/last-success` 的修改時間（程式只在整批成功時寫入） | 不需要（檔案 644） |
+| 這次領到幾筆（Celo x/10、Google n 筆、歸集幾個地址）、已領過、需要登入、近 7 天每日成功筆數 | `journalctl -u <單元> -o json`，比對各程式印出的固定字樣（如 `Index N claim confirmed`、`Batch incomplete`、`Google Faucet confirmed N claim(s)`、`already attempted today`、`FAUCET_AUTH_REQUIRED`） | **需要讀系統日誌**，目前沒有開放，見下方「待決定」 |
+| 收款地址餘額 | `/etc/celo-faucet-beneficiary`（公開地址）＋公開 RPC 的 `eth_getBalance` | 不需要 |
+
+公開 RPC（不用使用者自己的 RPC 設定，那在含金鑰的 `.env` 裡）：Celo Sepolia `forno.celo-sepolia.celo-testnet.org`，備用 `celo-sepolia.drpc.org`；Ethereum Sepolia `ethereum-sepolia-rpc.publicnode.com`，備用 `1rpc.io/sepolia`。每個都先查 `eth_chainId`，鏈不對就換下一個。
+
+### 餘額變化的算法
+
+- 每小時（距上次查詢滿 55 分鐘）查一次餘額，快照存在 `/var/lib/chijiun-faucet/faucet-balances.json`，保留 8 天；查詢失敗也記一筆（值是 `null`）。
+- 「現在餘額」只用**最近一次**查詢，而且要在 2 小時內；最近一次失敗或太舊就顯示「查不到」，**不拿舊值冒充**。RPC 查不到不會發通知。
+- 「近 24 小時變化」＝現在餘額 − 最接近 24 小時前（±2 小時內）那筆成功快照；「近 7 天」用 ±6 小時。找不到就顯示「資料還不夠」（剛安裝的前一天／前七天一定是這樣）。
+- **餘額變化不等於領到的數量**：它包含歸集進來的錢、轉出去的錢與手續費。Celo 是直接領到收款地址，變化大致反映領取量；Ethereum Sepolia 是領到別的地址再由歸集轉入，變化反映的是歸集。總覽頁與每日回報都標示了這一點。
+
+### 判斷與通知（不重複）
+
+- **沒有按時執行**（每日排程超過 26 小時、每 5 分鐘的檢查超過 20 分鐘沒跑）→ 狀態「異常」，放進 `services.json` 的 `problems`（名稱「Faucet：排程名稱」），由看門狗沿用既有規則：連續 3 次才通知、恢復也會通知。
+- `faucet.json` 超過 20 分鐘沒更新 → 一則「Faucet 報告」異常（避免報告程式停了卻沒人知道）。
+- **執行失敗**：faucet 單元本身已在服務盤點的 systemd 清單裡，失敗會走既有的「服務異常」通知；faucet 這邊只標「注意」，不再另外通知。
+- 需要登入、部分成功、沒有執行紀錄（例如 `google-sepolia-claim.timer` 不是 Persistent，重開機後到下次 14:30 前都沒有紀錄）→ 只在總覽頁標「注意」，並寫進每日回報。
+- 每日回報（09:00）多兩行：每個排程「最近執行時間＋結果＋筆數（有權限時）」，以及兩條鏈的收款地址餘額與 24 小時變化。
+
+### 待決定：讀取系統日誌的權限
+
+目前 `chijiun-inventory` 讀不到 journal（`No journal files were opened due to insufficient permissions`），所以「領到幾筆」「已領過」「需要登入」「近 7 天每日筆數」都還沒有，總覽頁會寫「領取筆數需要讀取系統日誌的權限」。若使用者同意，最小改法是只在這個單元加一行（不改使用者本身的群組，其他服務不受影響）：
+
+```ini
+# /etc/systemd/system/chijiun-faucet-report.service 的 [Service]
+SupplementaryGroups=systemd-journal
+```
+
+注意：`systemd-journal` 群組可以讀**整台機器**的系統日誌（不只 faucet），這是這個做法的代價。
+
+### 安裝與更新（A1）
+
+```bash
+sudo install -m 0755 /var/www/chijiun/monitor/bin/faucet-report.py /opt/chijiun-monitor/faucet-report.py
+sudo install -m 0644 /var/www/chijiun/monitor/systemd/chijiun-faucet-report.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now chijiun-faucet-report.timer
+# 檢查
+journalctl -u chijiun-faucet-report.service -n 3 --no-pager
+python3 -m json.tool /run/chijiun-hub/faucet.json | head -40
+```
+
+本機測試：`python3 -I -m unittest discover -s monitor/tests`（`test_faucet.py` 用假的 journal 與本機假 RPC，不連網路）。
+
 
 ## 監控項目
 

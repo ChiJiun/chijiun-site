@@ -378,6 +378,43 @@ def parse_services(raw, now):
         return None, "內容不是預期的格式"
 
 
+def parse_faucets(f):
+    """services.json 的 faucets 欄位（舊版沒有這欄 → None）。只取每日回報要用的欄位，字串都清理過。"""
+    if not isinstance(f, dict) or not isinstance(f.get("updated"), int):
+        return None
+    out = {"stale": f.get("stale") is True, "journal": f.get("journal") is True, "faucets": [], "balances": []}
+    for x in as_list(f.get("faucets"))[:10]:
+        if isinstance(x, dict) and x.get("kind") in ("claim", "sweep"):
+            num = lambda k: x.get(k) if isinstance(x.get(k), int) and not isinstance(x.get(k), bool) else None  # noqa: E731
+            out["faucets"].append({"title": clean(x.get("title"), 40), "outcome": clean(x.get("outcome"), 12),
+                                   "last_run": num("last_run"), "claimed": num("claimed"),
+                                   "expected": num("expected"), "status": clean(x.get("status"), 4)})
+    for b in as_list(f.get("balances"))[:4]:
+        if isinstance(b, dict):
+            out["balances"].append({k: clean(b.get(k), 30) if b.get(k) is not None else None
+                                    for k in ("label", "symbol", "balance", "change_24h")})
+    return out
+
+
+def faucet_lines(fc):
+    """每日回報的 faucet 摘要（精簡兩行）。fc 是 parse_faucets 的結果。"""
+    if not fc:
+        return []
+    parts = []
+    for x in fc["faucets"]:
+        when = datetime.fromtimestamp(x["last_run"], TZ).strftime("%m/%d %H:%M") if x["last_run"] else "沒有紀錄"
+        count = ""
+        if x["claimed"] is not None:
+            count = f" {x['claimed']}/{x['expected']}" if x["expected"] else f" {x['claimed']} 筆"
+        parts.append(f"{x['title']} {when} {x['outcome']}{count}")
+    lines = ["Faucet：" + ("；".join(parts) or "沒有資料") + ("（報告過期）" if fc["stale"] else "")]
+    bal = [f"{b['label']} {b['balance']} {b['symbol']}（24h {b['change_24h'] or '資料不足'}）" if b["balance"]
+           else f"{b['label']} 查不到" for b in fc["balances"]]
+    if bal:
+        lines.append("收款地址餘額：" + "；".join(bal) + "（餘額變化含歸集與其他轉帳，不等於領到的數量）")
+    return lines
+
+
 def _parse_services(raw, now):
     d = json.loads(raw.decode("utf-8"))   # 巢狀太深會丟 RecursionError，由 parse_services 接住
     if not isinstance(d, dict) or not isinstance(d.get("updated"), int) or isinstance(d.get("updated"), bool):
@@ -421,7 +458,7 @@ def _parse_services(raw, now):
                 for x in as_list(dg.get(key)) if isinstance(x, dict)][:20]
 
     inv = {"updated": d["updated"], "items": items, "domains": domains, "extra": extra,
-           "added": names("added"), "removed": names("removed")}
+           "added": names("added"), "removed": names("removed"), "faucets": parse_faucets(d.get("faucets"))}
     age = now - d["updated"]
     if age > SVC_STALE:
         return inv, f"清單已 {int(age // 60)} 分鐘沒有更新"
@@ -609,6 +646,7 @@ def daily_report(state, now, plan, checks, inv, svc_ok, configured, pull_err):
         n_warn = sum(1 for i in inv["items"] if i["status"] == "warn")
         lines.append(f"VM 上的服務：共 {len(its)} 個，異常 {n_bad} 個、需注意 {n_warn} 個；網域 {len(inv['domains'])} 個")
         lines.append("過去 24 小時新增：" + ("、".join(inv["added"]) or "無") + "；消失：" + ("、".join(inv["removed"]) or "無"))
+        lines += faucet_lines(inv.get("faucets"))
     elif configured:
         lines.append(f"VM 上的服務：A1 沒有回報服務清單（{pull_err}）")
     notify(state, "\n".join(lines), on_sent=lambda: state.update(heartbeat=today))

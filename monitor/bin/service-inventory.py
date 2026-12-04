@@ -55,6 +55,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.environ.get("INVENTORY_CONFIG", os.path.join(HERE, "..", "services.json"))
 CADDYFILE = os.environ.get("CADDYFILE", "/etc/caddy/Caddyfile")
 SYSTEMD_DIR = os.environ.get("SYSTEMD_DIR", "/etc/systemd/system")
+FAUCET_REPORT = os.environ.get("FAUCET_REPORT", "/run/chijiun-hub/faucet.json")   # faucet-report.py 的輸出
 
 # 只取這些欄位。刻意不碰 .Config.Env、.Config.Cmd、.Args、.Mounts、健康檢查的輸出（.State.Health.Log）。
 INSPECT_FORMAT = (
@@ -527,10 +528,76 @@ def build_digest(events, now):
     return {"window_hours": DIGEST_WINDOW // 3600, "added": added, "removed": removed}
 
 
-def build(now, cfg, state, raw_containers, docker_err, domains, caddy_err, units, systemd_err=None):
+FAUCET_STALE = 20 * 60
+
+
+def _s(value, limit=120):
+    return "".join(ch for ch in str(value) if ch.isprintable())[:limit] if value is not None else None
+
+
+def _int(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def faucet_section(report, now):
+    """把 faucet-report.py 的輸出整理成 services.json 的 faucets 欄位，並產生要放進 problems 的項目。
+
+    回傳 (section 或 None, problems)。report 是 None（還沒啟用）時兩個都是空的。
+    只有「排程沒有按時執行」（status=bad）會變成 problems 裡的異常；執行失敗本來就由 systemd 服務的異常通知處理，
+    這裡不重複。報告本身超過 FAUCET_STALE 沒更新也算異常（否則「沒有按時執行」會無聲地停止偵測）。
+    """
+    if not isinstance(report, dict) or not isinstance(report.get("updated"), int):
+        return None, []
+    problems, faucets, balances = [], [], []
+    for f in report.get("faucets") if isinstance(report.get("faucets"), list) else []:
+        if not isinstance(f, dict):
+            continue
+        daily = None
+        if isinstance(f.get("daily"), list):
+            daily = [{"date": _s(d.get("date"), 10), "ok": _int(d.get("ok")) or 0}
+                     for d in f["daily"][:8] if isinstance(d, dict)]
+        item = {"key": _s(f.get("key"), 20), "unit": _s(f.get("unit"), 80), "title": _s(f.get("title"), 60),
+                "kind": _s(f.get("kind"), 10), "schedule": _s(f.get("schedule"), 40),
+                "last_run": _int(f.get("last_run")), "last_exit": _int(f.get("last_exit")),
+                "result": _s(f.get("result"), 20), "outcome": _s(f.get("outcome"), 20),
+                "claimed": _int(f.get("claimed")), "expected": _int(f.get("expected")),
+                "last_success": _int(f.get("last_success")), "daily": daily,
+                "status": f.get("status") if f.get("status") in ("ok", "warn", "bad") else "warn",
+                "note": _s(f.get("note"), 160) or ""}
+        faucets.append(item)
+        if item["status"] == "bad":
+            problems.append({"status": "bad", "name": f"Faucet：{item['title']}", "note": item["note"]})
+    for b in report.get("balances") if isinstance(report.get("balances"), list) else []:
+        if isinstance(b, dict):
+            balances.append({k: _s(b.get(k), 40) for k in ("chain", "label", "symbol", "balance", "change_24h",
+                                                             "change_7d", "error")}
+                            | {"checked": _int(b.get("checked"))})
+    age = now - report["updated"]
+    if age > FAUCET_STALE:
+        problems = [{"status": "bad", "name": "Faucet 報告",
+                     "note": f"faucet 領取狀況已 {int(age // 60)} 分鐘沒有更新（chijiun-faucet-report 可能停了）"}]
+    section = {"updated": report["updated"], "stale": age > FAUCET_STALE, "address": _s(report.get("address"), 20),
+               "journal": report.get("journal") is True, "journal_note": _s(report.get("journal_note"), 120),
+               "error": _s(report.get("error"), 80), "faucets": faucets[:10], "balances": balances[:4]}
+    return section, problems
+
+
+def load_faucet_report(path=FAUCET_REPORT):
+    """讀 faucet-report.py 的輸出；檔案不存在（還沒啟用）回傳 None。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            if os.fstat(f.fileno()).st_size > 200_000:
+                return None
+            return json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def build(now, cfg, state, raw_containers, docker_err, domains, caddy_err, units, systemd_err=None, faucet=None):
     """純函式：依收集到的資料與上次的狀態，產生要輸出的 services.json 內容（同時更新 state）。
 
     raw_containers／domains／units 是 None 代表那一類讀不到：不更新那一類的紀錄，也不建立它的基準。
+    faucet 是 faucet-report.py 的輸出（沒有就是 None），整理後放進 faucets 欄位。
     """
     migrate_state(state)
     problems = []
@@ -604,6 +671,8 @@ def build(now, cfg, state, raw_containers, docker_err, domains, caddy_err, units
             "status": "ok", "note": note,
             "first_seen": st["first_seen"], "baseline": bool(st.get("baseline")), "new": is_new(st, now)})
 
+    faucets, faucet_problems = faucet_section(faucet, now)
+    problems += faucet_problems
     state["events"] = [e for e in state["events"] if now - e["t"] <= EVENT_KEEP]
     items = containers + services
     count = lambda s: sum(1 for i in items if i["status"] == s) + sum(1 for p in problems if p["status"] == s)  # noqa: E731
@@ -621,6 +690,7 @@ def build(now, cfg, state, raw_containers, docker_err, domains, caddy_err, units
         "domains": out_domains,
         "extra_checks": cfg["extra_urls"][:20],
         "digest": build_digest(state["events"], now),
+        "faucets": faucets,
     }
 
 
@@ -656,7 +726,8 @@ def main():
     raw_containers, docker_err = collect_containers()
     domains, caddy_err = collect_domains()
     units, systemd_err = collect_systemd(cfg)
-    out = build(now, cfg, state, raw_containers, docker_err, domains, caddy_err, units, systemd_err)
+    out = build(now, cfg, state, raw_containers, docker_err, domains, caddy_err, units, systemd_err,
+                load_faucet_report())
     write_json(state_path, state)
     write_json(out_path, out)
     s = out["summary"]
