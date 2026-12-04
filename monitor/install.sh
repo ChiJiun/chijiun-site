@@ -108,6 +108,12 @@ install -m 644 "$REPO"/monitor/systemd/chijiun-service-inventory.service /etc/sy
 install -m 644 "$REPO"/monitor/systemd/chijiun-service-inventory.timer   /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now chijiun-service-inventory.timer
+# Faucet 領取狀況（同一個 chijiun-inventory 使用者，但不加 docker 群組；狀態目錄由 systemd 的 StateDirectory 建立）
+install -m 0755 "$REPO"/monitor/bin/faucet-report.py /opt/chijiun-monitor/faucet-report.py
+install -m 644 "$REPO"/monitor/systemd/chijiun-faucet-report.service /etc/systemd/system/
+install -m 644 "$REPO"/monitor/systemd/chijiun-faucet-report.timer   /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now chijiun-faucet-report.timer
 # 給小主機看門狗拉取服務清單用的帳號：無密碼、無 sudo。家目錄與 authorized_keys 都由 root 擁有，
 # 這個帳號自己改不了；金鑰在 authorized_keys 裡限定成只能 cat 服務清單（見 monitor/README.md「服務自動盤點」）。
 # shell 必須是真的 shell（sshd 用它來執行限定的那一行指令），所以不能用 nologin。

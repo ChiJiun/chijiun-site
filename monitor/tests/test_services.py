@@ -23,6 +23,23 @@ def load(name, path):
 
 inv = load("service_inventory", "bin/service-inventory.py")
 wd = load("watchdog", "watchdog/watchdog.py")
+
+
+def guard_telegram(mod):
+    """測試期間絕不連到真的 Telegram：預設網址改成本機不存在的埠，而且真正送出前檢查網址只能是本機。
+    要在記下 ORIGINAL 之前做，測試結束「還原」時還原的也是這個安全的版本。"""
+    mod.TG_API = "http://127.0.0.1:9"
+    real_post = mod._post_telegram
+
+    def post(url, *a, **kw):
+        if not url.startswith("http://127.0.0.1:"):
+            raise AssertionError("測試想連到本機以外的 Telegram 網址")
+        return real_post(url, *a, **kw)
+
+    mod._post_telegram = post
+
+
+guard_telegram(wd)
 # 流程測試會替換這些函式；先記下原本的，測試結束時還原，其他測試才能測真的實作
 PATCHED = ("STATE_DIR", "STATE_FILE", "HEARTBEAT_HOUR", "fetch_services_raw", "check", "check_alive",
            "send_telegram", "host_stats", "TIMEOUT", "CHECKS_DEADLINE", "SVC_KEY", "SVC_KNOWN_HOSTS",

@@ -9,9 +9,11 @@ Type=oneshot
 ExecStart=/usr/bin/python3 -I /opt/chijiun-monitor/faucet-report.py
 # 沿用盤點用的系統使用者，但「不加」docker 群組：這支只需要 systemctl show、讀公開的收款地址、查公開 RPC。
 User=chijiun-inventory
-# 領取筆數要讀 systemd journal，目前「沒有」開放（需要使用者同意）。同意後的最小改法：
-#   在這個單元加一行 SupplementaryGroups=systemd-journal（只影響這個服務，不改使用者本身的群組）。
-# 沒有這個權限時，總覽頁會顯示「領取筆數需要讀取系統日誌的權限」，其餘照常。
+# 領取筆數要讀 3 個 faucet 單元的 journal，目前「沒有」開放（需要使用者同意）。同意後二選一，只要改這個檔：
+#   方案 A（較窄，建議）：取消下一行的註解。由 root 只匯出這 3 個單元近 8 天的 journal 給程式讀。
+#ExecStartPre=+/bin/sh -c 'journalctl -u celo-faucet.service -u google-sepolia-claim.service -u ethereum-sepolia-sweep.service --since -8d -o json --no-pager --output-fields=MESSAGE,_SYSTEMD_INVOCATION_ID,INVOCATION_ID,_SYSTEMD_UNIT > /run/chijiun-faucet/journal.json.tmp && chmod 0644 /run/chijiun-faucet/journal.json.tmp && mv -f /run/chijiun-faucet/journal.json.tmp /run/chijiun-faucet/journal.json'
+#   方案 B：加一行 SupplementaryGroups=systemd-journal（可以讀「整台機器」的系統日誌，範圍較大）。
+# 都沒有時，總覽頁會顯示「領取筆數需要讀取系統日誌的權限」，其餘照常。
 StateDirectory=chijiun-faucet
 RuntimeDirectory=chijiun-faucet
 RuntimeDirectoryMode=0755
@@ -23,5 +25,18 @@ ProtectSystem=strict
 # 使用者的錢包工具（含金鑰的 .env）在 /home 底下；這個服務完全看不到 /home
 ProtectHome=yes
 PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+# systemctl show 走 D-Bus（AF_UNIX），查 RPC 要 AF_INET／AF_INET6
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+SystemCallArchitectures=native
 MemoryMax=100M
+# 程式自己控制在 40 秒內結束（查餘額最多 20 秒），這裡只是保底
 TimeoutStartSec=50

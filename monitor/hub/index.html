@@ -456,11 +456,14 @@
     if (fc.stale) html += `<div class="alertbox">faucet 狀況已經 ${Math.round((Date.now() / 1000 - fc.updated) / 60)} 分鐘沒有更新，下面是舊資料。請到 VM 上檢查 chijiun-faucet-report.timer。</div>`;
     if (fc.error) html += `<p class="meaning err" style="margin:0 0 4px">讀不到排程狀態：${esc(fc.error)}</p>`;
     if (fc.journal_note) html += `<p class="meaning" style="margin:0 0 4px">${esc(fc.journal_note)}。</p>`;
+    else if (fc.journal) html += `<p class="meaning" style="margin:0 0 4px">領取筆數來自系統日誌，近 7 天的每日筆數若都是 0，代表真的沒有領到（不是讀不到）。</p>`;
     html += `<div class="svc-group"><h4>每天的領取與歸集</h4>` + main.map((f) => {
       const extra = [`排程：${f.schedule || "未知"}`, `上次執行：${when(f.last_run)}（${f.outcome || "未知"}）`];
       if (typeof f.claimed === "number") extra.push(f.kind === "sweep" ? `歸集了 ${f.claimed} 個地址` : `領到 ${f.claimed}${typeof f.expected === "number" ? `／${f.expected}` : ""} 筆`);
       if (f.key === "celo") extra.push(`最近一次 10 筆全部領完：${when(f.last_success)}`);
-      if (arr(f.daily).length) extra.push(`近 7 天每天成功筆數：${arr(f.daily).map((d) => `${String(d.date).slice(5).replace("-", "/")} ${Number(d.ok) || 0}`).join("、")}`);
+      if (arr(f.daily).length) extra.push(arr(f.daily).some((d) => Number(d.ok) > 0)
+        ? `近 7 天每天成功筆數：${arr(f.daily).map((d) => `${String(d.date).slice(5).replace("-", "/")} ${Number(d.ok) || 0}`).join("、")}`
+        : "近 7 天日誌裡沒有任何成功紀錄（日誌讀得到，確實是 0 筆）");
       return svcRow({ name: f.title || f.unit, status: f.status, note: f.note }, extra);
     }).join("") + `</div>`;
     if (checks.length) html += `<div class="svc-group"><h4>自動檢查（每 5 分鐘確認一次 faucet 有沒有完成、登入是否過期）</h4>` +

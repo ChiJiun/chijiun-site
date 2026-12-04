@@ -378,16 +378,23 @@ def parse_services(raw, now):
         return None, "內容不是預期的格式"
 
 
+FAUCET_TS_MIN = 1_577_836_800      # 2020-01-01
+
+
 def parse_faucets(f):
     """services.json 的 faucets 欄位（舊版沒有這欄 → None）。只取每日回報要用的欄位，字串都清理過。"""
     if not isinstance(f, dict) or not isinstance(f.get("updated"), int):
         return None
     out = {"stale": f.get("stale") is True, "journal": f.get("journal") is True, "faucets": [], "balances": []}
+    newest = time.time() + 86400
     for x in as_list(f.get("faucets"))[:10]:
         if isinstance(x, dict) and x.get("kind") in ("claim", "sweep"):
             num = lambda k: x.get(k) if isinstance(x.get(k), int) and not isinstance(x.get(k), bool) else None  # noqa: E731
+            last = num("last_run")
+            if last is not None and not FAUCET_TS_MIN <= last <= newest:
+                last = None     # 時間戳超出合理範圍（否則 fromtimestamp 會丟例外，整則每日回報送不出去）
             out["faucets"].append({"title": clean(x.get("title"), 40), "outcome": clean(x.get("outcome"), 12),
-                                   "last_run": num("last_run"), "claimed": num("claimed"),
+                                   "last_run": last, "claimed": num("claimed"),
                                    "expected": num("expected"), "status": clean(x.get("status"), 4)})
     for b in as_list(f.get("balances"))[:4]:
         if isinstance(b, dict):
@@ -646,7 +653,10 @@ def daily_report(state, now, plan, checks, inv, svc_ok, configured, pull_err):
         n_warn = sum(1 for i in inv["items"] if i["status"] == "warn")
         lines.append(f"VM 上的服務：共 {len(its)} 個，異常 {n_bad} 個、需注意 {n_warn} 個；網域 {len(inv['domains'])} 個")
         lines.append("過去 24 小時新增：" + ("、".join(inv["added"]) or "無") + "；消失：" + ("、".join(inv["removed"]) or "無"))
-        lines += faucet_lines(inv.get("faucets"))
+        try:
+            lines += faucet_lines(inv.get("faucets"))
+        except Exception as e:  # noqa: BLE001  faucet 摘要出錯不能讓整則每日回報送不出去
+            print(f"faucet 摘要錯誤：{type(e).__name__}", file=sys.stderr)
     elif configured:
         lines.append(f"VM 上的服務：A1 沒有回報服務清單（{pull_err}）")
     notify(state, "\n".join(lines), on_sent=lambda: state.update(heartbeat=today))

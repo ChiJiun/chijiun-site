@@ -543,8 +543,9 @@ def faucet_section(report, now):
     """把 faucet-report.py 的輸出整理成 services.json 的 faucets 欄位，並產生要放進 problems 的項目。
 
     回傳 (section 或 None, problems)。report 是 None（還沒啟用）時兩個都是空的。
-    只有「排程沒有按時執行」（status=bad）會變成 problems 裡的異常；執行失敗本來就由 systemd 服務的異常通知處理，
-    這裡不重複。報告本身超過 FAUCET_STALE 沒更新也算異常（否則「沒有按時執行」會無聲地停止偵測）。
+    只有「排程沒有按時執行／timer 沒啟用」（status=bad）會變成 problems 裡的異常；執行失敗本來就由 systemd 服務的
+    異常通知處理，這裡不重複。報告本身超過 FAUCET_STALE 沒更新也另外算一項異常（否則「沒有按時執行」會無聲地停止偵測），
+    原本各排程的異常照樣保留。
     """
     if not isinstance(report, dict) or not isinstance(report.get("updated"), int):
         return None, []
@@ -574,10 +575,12 @@ def faucet_section(report, now):
                             | {"checked": _int(b.get("checked"))})
     age = now - report["updated"]
     if age > FAUCET_STALE:
-        problems = [{"status": "bad", "name": "Faucet 報告",
-                     "note": f"faucet 領取狀況已 {int(age // 60)} 分鐘沒有更新（chijiun-faucet-report 可能停了）"}]
+        # 保留原本各排程的異常（不讓看門狗誤以為它們「恢復」或「被移除」），另外加一項報告過期
+        problems.append({"status": "bad", "name": "Faucet 報告",
+                         "note": f"faucet 領取狀況已 {int(age // 60)} 分鐘沒有更新（chijiun-faucet-report 可能停了）"})
     section = {"updated": report["updated"], "stale": age > FAUCET_STALE, "address": _s(report.get("address"), 20),
                "journal": report.get("journal") is True, "journal_note": _s(report.get("journal_note"), 120),
+               "journal_source": _s(report.get("journal_source"), 12),
                "error": _s(report.get("error"), 80), "faucets": faucets[:10], "balances": balances[:4]}
     return section, problems
 
