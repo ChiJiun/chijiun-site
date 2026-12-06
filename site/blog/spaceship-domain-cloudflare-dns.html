@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-Hant" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>買一個自己的網域能幹嘛？Spaceship 費用比較與 Cloudflare 設定流程 · 翁祺鈞</title>
+    <meta name="description" content="有自己網域的實際用處（取代 ngrok 隨機網址、自架網站與子網域分流），以及 Spaceship 搭配優惠碼與 Cloudflare 免費 DNS 的費用比較和設定步驟。" />
+    <meta property="og:title" content="買一個自己的網域能幹嘛？Spaceship 費用比較與 Cloudflare 設定流程" />
+    <meta property="og:description" content="一個網域同時解決 ngrok 網址變動、個人網站與子服務分流；用 Spaceship 買網域並改接 Cloudflare DNS，第一年只要 $2.90 美元。" />
+    <meta property="og:type" content="article" />
+    <meta property="og:url" content="https://chijiun.com/blog/spaceship-domain-cloudflare-dns.html" />
+    <meta name="theme-color" content="#0c0c0b" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230c0c0b'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='sans-serif' font-size='16' font-weight='700' fill='%23ffa028'%3ECJ%3C/text%3E%3C/svg%3E" />
+    <script>
+      try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}
+    </script>
+    <link rel="stylesheet" href="../styles.css?v=fa4d8c20" />
+    <link rel="stylesheet" href="blog.css?v=81d61f18" />
+  </head>
+  <body class="blog">
+    <a class="skip" href="#main">跳到主要內容</a>
+
+    <nav class="nav" aria-label="主選單">
+      <a class="brand" href="../">Chi-Jiun<span>.</span></a>
+      <a class="sec" href="../#research">研究</a>
+      <a class="sec" href="../#experience">經歷</a>
+      <a class="sec" href="../#projects">作品</a>
+      <a class="sec cur" href="./" aria-current="page">文章</a>
+      <button id="theme" type="button" aria-label="切換深色或淺色">◐</button>
+    </nav>
+
+    <main id="main" class="blog-wrap">
+      <a class="back" href="./">← 全部文章</a>
+
+      <article class="post">
+        <header>
+          <h1 id="top">買一個自己的網域能幹嘛？Spaceship 費用比較與 Cloudflare 設定流程</h1>
+          <time class="post-meta" datetime="2026-12-06">2026-12-06</time>
+          <p class="lead">買網域不是只有架個人網站才用得到。一旦有了自己的網域，免費搭配 Cloudflare 就能直接取代 ngrok 的臨時隨機網址、綁定 GitHub Pages，或是把家裡和雲端主機的服務通通收在同一個網址底下。這篇整理自己網域的實際用途、各家註冊商的續約費用比較，以及我在 Spaceship 買網域改接 Cloudflare DNS 的流程。</p>
+        </header>
+
+        <h2 id="why-domain">有自己的網域能幹嘛？（以取代 ngrok 為例）</h2>
+        <p>很多開發者第一次需要把本機或雲端服務對外公開（例如接 Webhook、給手機連 MCP 伺服器，或展示開發中的網頁）時，直覺會先用 <strong>ngrok</strong> 這類內網穿透工具，但用久了很快會碰到限制：</p>
+        <table>
+          <thead>
+            <tr>
+              <th>比較項目</th>
+              <th>ngrok 免費方案</th>
+              <th>自有網域 + Cloudflare（免費方案）</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th>網址固定度</th>
+              <td>每次重啟都會換一串亂數網址，重啟後所有外部設定都要重貼；只送 1 個固定靜態網域且帶官方後綴</td>
+              <td>完全自訂且永久固定（例如 <code>dev.&lt;你的網域&gt;</code>），重啟電腦或換主機都不用改網址</td>
+            </tr>
+            <tr>
+              <th>子網域數量</th>
+              <td>免費版僅限單一端點，多開服務要付費升級（約 $8～$20 美元／月）</td>
+              <td>同一個主網域底下可免費開無限多個子網域（<code>www</code>、<code>api</code>、<code>dev</code>、<code>monitor</code>），每年只花網域年費</td>
+            </tr>
+            <tr>
+              <th>連線與流量限制</th>
+              <td>有每月頻寬、連線數上限，免費版訪客首次開啟還會跳出官方警告插頁</td>
+              <td>無警告插頁，內建免費 SSL 憑證、CDN 快取與基本 DDoS 防護</td>
+            </tr>
+            <tr>
+              <th>未來擴充性</th>
+              <td>綁定單一工具，換架構就得換網址</td>
+              <td>隨時切換背後指向 GitHub Pages、Cloudflare Tunnel 或自架主機，對外網址完全不變</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>簡單來說，花每年約台幣三百多元買一個主網域，就能把個人主頁、部落格、開發測試通道（取代 ngrok）和各個側專案的 API 全部掛在同一個品牌網域底下，不用每多一個服務就多繳一份月費。</p>
+
+        <h2 id="cost">Spaceship、Cloudflare 與各家 <code>.com</code> 費用比較</h2>
+        <p>挑網域註冊商最大的陷阱是<strong>「首年超低特價、隔年續約暴漲」</strong>。個人網域一用就是好幾年，要比的是「第一年 + 未來四年續約」的五年總花費（以下為 2026 年 11 月 Verisign 調漲 <code>.com</code> 批發價至 $10.97 美元後的公開牌價概況，均含每年 $0.20 ICANN 費與免費 WHOIS 隱私保護）：</p>
+        <table>
+          <thead>
+            <tr>
+              <th>註冊商</th>
+              <th>首年價格</th>
+              <th>續約價格（每年）</th>
+              <th>五年總計（約）</th>
+              <th>特色與限制</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th>Spaceship</th>
+              <td>約 $8.48～$9.68<br>（優惠碼實付 <strong>$2.90</strong>）</td>
+              <td>約 <strong>$10.18～$10.88</strong></td>
+              <td><strong>約 $44～$46</strong></td>
+              <td>Namecheap 旗下品牌；首購用優惠碼極便宜，連一般續約價都低於 Cloudflare 批發線</td>
+            </tr>
+            <tr>
+              <th>Cloudflare Registrar</th>
+              <td>$11.17</td>
+              <td>$11.17</td>
+              <td>$55.85</td>
+              <td>主打批發成本價零加價、無首年折扣；強制綁定使用 Cloudflare DNS，不能改外部 NS</td>
+            </tr>
+            <tr>
+              <th>Porkbun</th>
+              <td>約 $11.08～$11.81</td>
+              <td>約 $11.08～$11.81</td>
+              <td>約 $55～$59</td>
+              <td>註冊與續約同價、介面友善，適合不想找優惠碼的人</td>
+            </tr>
+            <tr>
+              <th>Namecheap</th>
+              <td>約 $11.28～$15.98</td>
+              <td>約 $18.48～$19.98</td>
+              <td>約 $85～$96</td>
+              <td>首年偶有新戶折扣，但第二年起續約費用偏高</td>
+            </tr>
+            <tr>
+              <th>GoDaddy</th>
+              <td>約 $0.01～$4.99</td>
+              <td>約 $22.99 以上</td>
+              <td>約 $92 以上</td>
+              <td>低價首年常綁定一次買三年，且結帳預設加購項目多，長期持有最貴</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>很多人以為要用 Cloudflare 管 DNS 就一定要向 Cloudflare 買網域，但其實把<strong>「網域註冊（Spaceship）」</strong>和<strong>「DNS 託管（Cloudflare 免費方案）」</strong>拆開才最省：我註冊網域時在 Spaceship 套用優惠碼 <code>COMPROS</code>，原價 $9.86 折抵 $6.96 後第一年只付了 <strong>$2.90 美元</strong>，之後每年續約也比 Cloudflare 便宜，同時又能免費拿到 Cloudflare 完整的 DNS、SSL 與 Tunnel 功能。</p>
+
+        <h2 id="steps">大致設定流程（Spaceship 改接 Cloudflare DNS）</h2>
+        <p>整個設定大約 10 分鐘就能完成，之後只要每年在 Spaceship 續約即可：</p>
+        <ol>
+          <li><strong>在 Spaceship 購買網域</strong>：搜尋想註冊的網域名稱，結帳前先搜尋當期可用的新戶優惠碼（Promo Code）套用，確認 WHOIS 隱私保護為免費開啟後完成付款。</li>
+          <li><strong>在 Cloudflare 新增網站</strong>：登入 Cloudflare 後台點選「Add a site」，輸入剛買的網域並選擇最下方的 <strong>Free（$0）</strong> 方案。Cloudflare 會給兩組專屬的 Nameserver（格式如 <code>xxx.ns.cloudflare.com</code>）。</li>
+          <li><strong>回 Spaceship 修改 Nameserver</strong>：進入 Spaceship 的 <strong>Domain Manager</strong>，找到該網域的 <strong>Nameservers</strong> 設定，從預設值改選 <strong>Custom Nameservers</strong>，貼上 Cloudflare 提供的兩組網址並儲存。</li>
+          <li><strong>設定 DNS 紀錄與 SSL 模式</strong>：等幾分鐘讓 Cloudflare 狀態變成 <strong>Active</strong> 後，就能自由新增 <code>A</code>、<code>CNAME</code> 紀錄（指向 GitHub Pages、自架主機 IP，或直接用 <code>cloudflared</code> 建通道取代 ngrok）。若後端主機本身已啟用 HTTPS（例如 Caddy 或 GitHub Pages），記得把 Cloudflare 的 <strong>SSL/TLS 模式</strong>設為 <strong>Full</strong>，避免重新導向迴圈。</li>
+        </ol>
+      </article>
+    </main>
+
+    <footer class="footer wrap">© 2026 翁祺鈞 Chi-Jiun Wong</footer>
+
+    <script src="toc.js?v=e5c090b1" defer></script>
+    <script>
+      document.getElementById('theme').addEventListener('click', () => {
+        const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+        document.documentElement.dataset.theme = next;
+        try { localStorage.setItem('theme', next); } catch {}
+      });
+    </script>
+  </body>
+</html>
