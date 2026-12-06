@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="zh-Hant" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>撰寫紀錄 · 翁祺鈞</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230c0c0b'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='sans-serif' font-size='16' font-weight='700' fill='%23ffa028'%3ECJ%3C/text%3E%3C/svg%3E" />
+    <script>
+      try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}
+    </script>
+    <link rel="stylesheet" href="../styles.css?v=fa4d8c20" />
+    <link rel="stylesheet" href="log.css?v=ba8863fe" />
+  </head>
+  <body class="log-page">
+    <nav class="nav" aria-label="主選單">
+      <a class="brand" href="../">Chi-Jiun<span>.</span></a>
+      <a class="sec" href="../#research">研究</a>
+      <a class="sec" href="../#experience">經歷</a>
+      <a class="sec" href="../#projects">作品</a>
+      <a class="sec" href="../blog/">文章</a>
+      <button id="theme" type="button" aria-label="切換深色或淺色">◐</button>
+    </nav>
+
+    <main class="log-wrap">
+      <header class="log-header">
+        <h1>撰寫生活與學期紀錄</h1>
+        <p class="log-sub">隱藏管理頁（需密碼驗證）。支援基礎 Markdown：<code>### 小標</code>、<code>**粗體**</code>、<code>- 清單</code>、<code>&gt; 引言</code>。</p>
+      </header>
+
+      <section id="auth-section" class="auth-box">
+        <div style="font: 14px var(--mono);">請輸入管理密碼以解鎖編輯器</div>
+        <form id="auth-form" class="auth-row">
+          <input id="pwd-input" class="input" type="password" placeholder="輸入密碼" autocomplete="current-password" style="max-width: 280px;" required />
+          <button class="btn" type="submit">解鎖</button>
+        </form>
+        <div id="auth-msg" class="status-msg err"></div>
+      </section>
+
+      <section id="editor-section" class="editor-box" style="display: none;">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
+          <strong id="form-heading" style="font: 15px var(--mono); color: var(--accent);">新增紀錄</strong>
+          <div style="display: flex; gap: 8px;">
+            <a class="btn secondary sm" href="./" target="_blank" rel="noopener" style="text-decoration: none;">開啟瀏覽頁 ↗</a>
+            <button id="logout-btn" class="btn secondary sm" type="button">鎖定登出</button>
+          </div>
+        </div>
+
+        <form id="entry-form">
+          <input type="hidden" id="edit-id" value="" />
+          <div class="field-grid" style="margin-top: 16px;">
+            <div class="field">
+              <label for="cat-input">分類</label>
+              <select id="cat-input" class="select">
+                <option value="semester">學期回顧</option>
+                <option value="yearly">年記</option>
+                <option value="monthly">月記</option>
+                <option value="weekly">週記</option>
+                <option value="diary">日記</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="period-input">時期／學期標籤（選填）</label>
+              <input id="period-input" class="input" type="text" placeholder="例：113-1 大二上、2026-12" />
+            </div>
+            <div class="field">
+              <label for="date-input">日期</label>
+              <input id="date-input" class="input" type="date" required />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="title-input">標題</label>
+            <input id="title-input" class="input" type="text" placeholder="寫下這段時間的主題..." required />
+          </div>
+
+          <div class="field">
+            <label for="content-input">內容（支援基礎 Markdown）</label>
+            <textarea id="content-input" class="textarea" placeholder="記錄這學期的修課、專案、心得與感悟..." required></textarea>
+          </div>
+
+          <div class="btn-row">
+            <button class="btn" type="submit" id="save-btn">發布儲存</button>
+            <button class="btn secondary" type="button" id="toggle-preview-btn">切換即時預覽</button>
+            <button class="btn secondary" type="button" id="cancel-edit-btn" style="display: none;">取消編輯</button>
+          </div>
+          <div id="save-msg" class="status-msg"></div>
+        </form>
+
+        <div id="preview-box" class="preview-pane" style="display: none;">
+          <div class="preview-label">即時排版預覽</div>
+          <div id="preview-content" class="entry-body"></div>
+        </div>
+      </section>
+
+      <section id="manage-section" class="manage-list" style="display: none;">
+        <h2 style="font-size: 20px; margin: 0;">已儲存的紀錄</h2>
+        <div id="manage-items"></div>
+      </section>
+    </main>
+
+    <footer class="footer wrap">© 2026 翁祺鈞 Chi-Jiun Wong</footer>
+
+    <script src="log.js?v=e395eac6"></script>
+    <script>
+      document.getElementById('theme').addEventListener('click', () => {
+        const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+        document.documentElement.dataset.theme = next;
+        try { localStorage.setItem('theme', next); } catch {}
+      });
+
+      const SESSION_PWD_KEY = 'chijiun_journal_pwd';
+      let currentPassword = sessionStorage.getItem(SESSION_PWD_KEY) || '';
+      let entriesCache = [];
+      let storageMode = 'cloud';
+
+      const dateInput = document.getElementById('date-input');
+      dateInput.value = new Date().toISOString().slice(0, 10);
+
+      async function verifyPassword(pwd) {
+        try {
+          const res = await fetch(`${API_BASE}/auth`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: pwd }),
+          });
+          if (res.status === 404 || res.status === 502) {
+            return pwd === 'ChiJiun';
+          }
+          return res.ok;
+        } catch {
+          return pwd === 'ChiJiun';
+        }
+      }
+
+      async function unlock(pwd) {
+        const ok = await verifyPassword(pwd);
+        const authMsg = document.getElementById('auth-msg');
+        if (!ok) {
+          authMsg.textContent = '密碼錯誤，請再試一次。';
+          return false;
+        }
+        currentPassword = pwd;
+        sessionStorage.setItem(SESSION_PWD_KEY, pwd);
+        authMsg.textContent = '';
+        document.getElementById('auth-section').style.display = 'none';
+        document.getElementById('editor-section').style.display = 'block';
+        document.getElementById('manage-section').style.display = 'block';
+        await reloadAll();
+        return true;
+      }
+
+      document.getElementById('auth-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const pwd = document.getElementById('pwd-input').value.trim();
+        await unlock(pwd);
+      });
+
+      document.getElementById('logout-btn').addEventListener('click', () => {
+        sessionStorage.removeItem(SESSION_PWD_KEY);
+        currentPassword = '';
+        document.getElementById('pwd-input').value = '';
+        document.getElementById('auth-section').style.display = 'block';
+        document.getElementById('editor-section').style.display = 'none';
+        document.getElementById('manage-section').style.display = 'none';
+      });
+
+      async function reloadAll() {
+        const res = await fetchEntries();
+        entriesCache = res.entries;
+        storageMode = res.source;
+        const listEl = document.getElementById('manage-items');
+        if (!entriesCache.length) {
+          listEl.innerHTML = '<div class="empty-state">目前還沒有任何紀錄。</div>';
+          return;
+        }
+        listEl.innerHTML = entriesCache.map((item) => {
+          const cat = CATEGORY_LABELS[item.category] || item.category;
+          const period = item.period ? ` · ${escapeHtml(item.period)}` : '';
+          return `
+            <div class="manage-item">
+              <div class="manage-info">
+                <strong>${escapeHtml(item.title)}</strong>
+                <span>[${escapeHtml(cat)}${period}] ${escapeHtml(item.date || '')}</span>
+              </div>
+              <div class="manage-actions">
+                <button class="btn secondary sm" type="button" onclick="startEdit('${escapeHtml(item.id)}')">編輯</button>
+                <button class="btn danger sm" type="button" onclick="deleteEntry('${escapeHtml(item.id)}')">刪除</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+
+      window.startEdit = (id) => {
+        const item = entriesCache.find((e) => e.id === id);
+        if (!item) return;
+        document.getElementById('edit-id').value = item.id;
+        document.getElementById('cat-input').value = item.category || 'semester';
+        document.getElementById('period-input').value = item.period || '';
+        document.getElementById('date-input').value = item.date || '';
+        document.getElementById('title-input').value = item.title || '';
+        document.getElementById('content-input').value = item.content || '';
+        document.getElementById('form-heading').textContent = '編輯現有紀錄';
+        document.getElementById('save-btn').textContent = '更新儲存';
+        document.getElementById('cancel-edit-btn').style.display = 'inline-block';
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      };
+
+      function resetForm() {
+        document.getElementById('edit-id').value = '';
+        document.getElementById('period-input').value = '';
+        document.getElementById('date-input').value = new Date().toISOString().slice(0, 10);
+        document.getElementById('title-input').value = '';
+        document.getElementById('content-input').value = '';
+        document.getElementById('form-heading').textContent = '新增紀錄';
+        document.getElementById('save-btn').textContent = '發布儲存';
+        document.getElementById('cancel-edit-btn').style.display = 'none';
+      }
+
+      document.getElementById('cancel-edit-btn').addEventListener('click', resetForm);
+
+      window.deleteEntry = async (id) => {
+        if (!confirm('確定要刪除這筆紀錄嗎？刪除後無法復原。')) return;
+        const msgEl = document.getElementById('save-msg');
+        if (storageMode === 'local') {
+          const next = entriesCache.filter((e) => e.id !== id);
+          saveLocalEntries(next);
+          msgEl.className = 'status-msg';
+          msgEl.textContent = '已從本機預覽儲存區刪除。';
+          await reloadAll();
+          return;
+        }
+        const res = await fetch(`${API_BASE}/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${currentPassword}` },
+        });
+        if (res.ok) {
+          msgEl.className = 'status-msg';
+          msgEl.textContent = '紀錄已刪除。';
+          await reloadAll();
+        } else {
+          msgEl.className = 'status-msg err';
+          msgEl.textContent = '刪除失敗，請確認密碼或連線狀態。';
+        }
+      };
+
+      document.getElementById('entry-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msgEl = document.getElementById('save-msg');
+        const editId = document.getElementById('edit-id').value;
+        const payload = {
+          category: document.getElementById('cat-input').value,
+          period: document.getElementById('period-input').value.trim(),
+          date: document.getElementById('date-input').value,
+          title: document.getElementById('title-input').value.trim(),
+          content: document.getElementById('content-input').value.trim(),
+        };
+
+        msgEl.className = 'status-msg';
+        msgEl.textContent = '儲存中...';
+
+        try {
+          const endpoint = editId ? `${API_BASE}/${encodeURIComponent(editId)}` : API_BASE;
+          const method = editId ? 'PUT' : 'POST';
+          const res = await fetch(endpoint, {
+            method,
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${currentPassword}`,
+            },
+            body: JSON.stringify(payload),
+          });
+
+          if (res.status === 404 || res.status === 502) {
+            const now = new Date().toISOString();
+            if (editId) {
+              const idx = entriesCache.findIndex((item) => item.id === editId);
+              if (idx !== -1) entriesCache[idx] = { ...entriesCache[idx], ...payload, updatedAt: now };
+            } else {
+              entriesCache.unshift({ id: String(Date.now()), ...payload, createdAt: now, updatedAt: now });
+            }
+            saveLocalEntries(entriesCache);
+            msgEl.textContent = '已暫存於本機瀏覽器（部署 Cloudflare Worker 後將同步寫入雲端 KV）。';
+            resetForm();
+            await reloadAll();
+            return;
+          }
+
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            msgEl.className = 'status-msg err';
+            msgEl.textContent = data.error || '儲存失敗';
+            return;
+          }
+
+          msgEl.textContent = editId ? '紀錄已更新！' : '新紀錄已發布！';
+          resetForm();
+          await reloadAll();
+        } catch (err) {
+          msgEl.className = 'status-msg err';
+          msgEl.textContent = '連線失敗：' + err.message;
+        }
+      });
+
+      const previewBox = document.getElementById('preview-box');
+      const contentInput = document.getElementById('content-input');
+      document.getElementById('toggle-preview-btn').addEventListener('click', () => {
+        const show = previewBox.style.display === 'none';
+        previewBox.style.display = show ? 'block' : 'none';
+        if (show) {
+          document.getElementById('preview-content').innerHTML = renderMarkdown(contentInput.value);
+        }
+      });
+      contentInput.addEventListener('input', () => {
+        if (previewBox.style.display !== 'none') {
+          document.getElementById('preview-content').innerHTML = renderMarkdown(contentInput.value);
+        }
+      });
+
+      if (currentPassword) {
+        unlock(currentPassword);
+      }
+    </script>
+  </body>
+</html>

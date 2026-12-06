@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-Hant" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>生活與學期紀錄 · 翁祺鈞</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230c0c0b'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='sans-serif' font-size='16' font-weight='700' fill='%23ffa028'%3ECJ%3C/text%3E%3C/svg%3E" />
+    <script>
+      try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}
+    </script>
+    <link rel="stylesheet" href="../styles.css?v=fa4d8c20" />
+    <link rel="stylesheet" href="log.css?v=ba8863fe" />
+  </head>
+  <body class="log-page">
+    <nav class="nav" aria-label="主選單">
+      <a class="brand" href="../">Chi-Jiun<span>.</span></a>
+      <a class="sec" href="../#research">研究</a>
+      <a class="sec" href="../#experience">經歷</a>
+      <a class="sec" href="../#projects">作品</a>
+      <a class="sec" href="../blog/">文章</a>
+      <button id="theme" type="button" aria-label="切換深色或淺色">◐</button>
+    </nav>
+
+    <main class="log-wrap">
+      <header class="log-header">
+        <h1>生活與學期紀錄</h1>
+        <p class="log-sub">各學期的經歷、階段回顧，以及日常的週記、月記與隨筆。</p>
+
+        <div class="filter-bar" role="tablist" aria-label="分類篩選">
+          <button class="filter-btn active" data-cat="all" type="button">全部</button>
+          <button class="filter-btn" data-cat="semester" type="button">學期回顧</button>
+          <button class="filter-btn" data-cat="yearly" type="button">年記</button>
+          <button class="filter-btn" data-cat="monthly" type="button">月記</button>
+          <button class="filter-btn" data-cat="weekly" type="button">週記</button>
+          <button class="filter-btn" data-cat="diary" type="button">日記</button>
+        </div>
+      </header>
+
+      <section id="entries" class="entry-list" aria-live="polite">
+        <div class="empty-state">載入紀錄中…</div>
+      </section>
+    </main>
+
+    <footer class="footer wrap">© 2026 翁祺鈞 Chi-Jiun Wong</footer>
+
+    <script src="log.js?v=e395eac6"></script>
+    <script>
+      document.getElementById('theme').addEventListener('click', () => {
+        const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+        document.documentElement.dataset.theme = next;
+        try { localStorage.setItem('theme', next); } catch {}
+      });
+
+      let allEntries = [];
+      let currentCat = 'all';
+
+      function renderList() {
+        const container = document.getElementById('entries');
+        const filtered = currentCat === 'all'
+          ? allEntries
+          : allEntries.filter((e) => e.category === currentCat);
+
+        if (!filtered.length) {
+          container.innerHTML = '<div class="empty-state">目前這個分類還沒有紀錄。</div>';
+          return;
+        }
+
+        container.innerHTML = filtered.map((item) => {
+          const catLabel = CATEGORY_LABELS[item.category] || item.category || '隨筆';
+          const periodHtml = item.period ? `<span class="entry-period">${escapeHtml(item.period)}</span>` : '';
+          return `
+            <article class="entry-card">
+              <div class="entry-meta">
+                <span class="entry-badge">${escapeHtml(catLabel)}</span>
+                ${periodHtml}
+                <time datetime="${escapeHtml(item.date || '')}">${escapeHtml(item.date || '')}</time>
+              </div>
+              <h2 class="entry-title">${escapeHtml(item.title)}</h2>
+              <div class="entry-body">${renderMarkdown(item.content)}</div>
+            </article>
+          `;
+        }).join('');
+      }
+
+      document.querySelectorAll('.filter-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.filter-btn').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          currentCat = btn.dataset.cat;
+          renderList();
+        });
+      });
+
+      (async () => {
+        const { entries } = await fetchEntries();
+        allEntries = entries;
+        renderList();
+      })();
+    </script>
+  </body>
+</html>

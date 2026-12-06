@@ -1,0 +1,21 @@
+# 日記／週記／月記／年記／學期回顧後端（Cloudflare Worker + KV）
+# 掛載路徑：chijiun.com/api/journal*
+# 部署前需先建立 KV namespace 並設定秘密值：
+#   npx wrangler kv namespace create JOURNAL_KV
+#   （把產生的 id 填進下方 [[kv_namespaces]]）
+#   npx wrangler secret put ADMIN_PASSWORD
+name = "chijiun-journal"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+workers_dev = false
+routes = [{ pattern = "chijiun.com/api/journal*", zone_name = "chijiun.com" }]
+
+[vars]
+ALLOWED_ORIGINS = "https://chijiun.com"
+# 預設密碼（建議部署後改用 `npx wrangler secret put ADMIN_PASSWORD` 覆蓋）
+DEFAULT_PASSWORD = "ChiJiun"
+
+[[kv_namespaces]]
+binding = "JOURNAL_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
