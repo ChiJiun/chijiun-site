@@ -36,7 +36,7 @@
         <header>
           <h1 id="top">買一個自己的網域能幹嘛？Spaceship 費用比較與 Cloudflare 設定流程</h1>
           <time class="post-meta" datetime="2026-12-06">2026-12-06</time>
-          <p class="lead">買網域不是只有架個人網站才用得到。一旦有了自己的網域，免費搭配 Cloudflare 就能直接取代 ngrok 的臨時隨機網址、綁定 GitHub Pages，或是把家裡和雲端主機的服務通通收在同一個網址底下。這篇整理自己網域的實際用途、各家註冊商的續約費用比較，以及我在 Spaceship 買網域改接 Cloudflare DNS 的流程。</p>
+          <p class="lead">買網域不是只有架個人網站才用得到。一旦有了自己的網域，免費搭配 Cloudflare 就能直接取代 ngrok 的臨時隨機網址、綁定 GitHub Pages，或是把家裡和雲端主機的服務通通收在同一個網址底下。這篇整理自己網域的實際用途、各家註冊商的續約費用比較，以及我在 Spaceship 買網域改接 Cloudflare DNS 的做法。</p>
         </header>
 
         <h2 id="why-domain">有自己的網域能幹嘛？（以取代 ngrok 為例）</h2>
@@ -124,15 +124,20 @@
             </tr>
           </tbody>
         </table>
-        <p>很多人以為要用 Cloudflare 管 DNS 就一定要向 Cloudflare 買網域，但其實把<strong>「網域註冊（Spaceship）」</strong>和<strong>「DNS 託管（Cloudflare 免費方案）」</strong>拆開才最省：我註冊網域時在 Spaceship 套用優惠碼 <code>COMPROS</code>，原價 $9.86 折抵 $6.96 後第一年只付了 <strong>$2.90 美元</strong>，之後每年續約也比 Cloudflare 便宜，同時又能免費拿到 Cloudflare 完整的 DNS、SSL 與 Tunnel 功能。</p>
 
-        <h2 id="steps">大致設定流程（Spaceship 改接 Cloudflare DNS）</h2>
-        <p>整個設定大約 10 分鐘就能完成，之後只要每年在 Spaceship 續約即可：</p>
+        <h2 id="strategy">建議方案與我的做法</h2>
+        <p>很多人以為要用 Cloudflare 管 DNS 就一定要向 Cloudflare 買網域，但其實把<strong>「網域註冊」</strong>和<strong>「DNS 託管」</strong>拆開才最省：</p>
+        <ul>
+          <li><strong>建議方案（Spaceship 註冊 + Cloudflare 免費 DNS）</strong>：網域註冊與每年續約留在價格最低的 Spaceship，Nameserver 指向 Cloudflare 免費方案。這樣不僅前幾年的持有成本最低，也能免費拿到 Cloudflare 完整的 DNS、SSL 憑證與 Tunnel 功能，未來想換其他 DNS 服務商也不受 Cloudflare Registrar 的綁定限制。</li>
+          <li><strong>我的實際做法</strong>：我在 2026 年 10 月註冊 <code>chijiun.com</code> 時，在 Spaceship 結帳套用優惠碼 <code>COMPROS</code>，原價 $9.86 折抵 $6.96 後第一年只付了 <strong>$2.90 美元</strong>（並開啟自動續約）；接著把 Nameserver 改指到 Cloudflare，底下同時掛了主站與部落格（自架 Oracle Cloud ARM VM + Caddy）、<code>dev</code> 子網域（透過 Cloudflare Tunnel 連 DevSpace MCP，取代 ngrok），以及 <code>stats</code>、<code>monitor</code> 等服務子網域。</li>
+        </ul>
+
+        <h2 id="steps">設定流程</h2>
         <ol>
-          <li><strong>在 Spaceship 購買網域</strong>：搜尋想註冊的網域名稱，結帳前先搜尋當期可用的新戶優惠碼（Promo Code）套用，確認 WHOIS 隱私保護為免費開啟後完成付款。</li>
-          <li><strong>在 Cloudflare 新增網站</strong>：登入 Cloudflare 後台點選「Add a site」，輸入剛買的網域並選擇最下方的 <strong>Free（$0）</strong> 方案。Cloudflare 會給兩組專屬的 Nameserver（格式如 <code>xxx.ns.cloudflare.com</code>）。</li>
-          <li><strong>回 Spaceship 修改 Nameserver</strong>：進入 Spaceship 的 <strong>Domain Manager</strong>，找到該網域的 <strong>Nameservers</strong> 設定，從預設值改選 <strong>Custom Nameservers</strong>，貼上 Cloudflare 提供的兩組網址並儲存。</li>
-          <li><strong>設定 DNS 紀錄與 SSL 模式</strong>：等幾分鐘讓 Cloudflare 狀態變成 <strong>Active</strong> 後，就能自由新增 <code>A</code>、<code>CNAME</code> 紀錄（指向 GitHub Pages、自架主機 IP，或直接用 <code>cloudflared</code> 建通道取代 ngrok）。若後端主機本身已啟用 HTTPS（例如 Caddy 或 GitHub Pages），記得把 Cloudflare 的 <strong>SSL/TLS 模式</strong>設為 <strong>Full</strong>，避免重新導向迴圈。</li>
+          <li><strong>在 Spaceship 購買網域</strong>：搜尋想註冊的網域名稱，結帳前套用當期新戶優惠碼（Promo Code），確認 WHOIS 隱私保護為免費開啟後完成付款。</li>
+          <li><strong>在 Cloudflare 新增網站</strong>：登入 Cloudflare 後台點選「Add a site」，輸入剛買的網域並選擇 <strong>Free（$0）</strong> 方案，記下 Cloudflare 提供的兩組 Nameserver（格式如 <code>xxx.ns.cloudflare.com</code>）。</li>
+          <li><strong>回 Spaceship 修改 Nameserver</strong>：進入 Spaceship 的 <strong>Domain Manager</strong>，找到該網域的 <strong>Nameservers</strong> 設定，改選 <strong>Custom Nameservers</strong>，貼上 Cloudflare 給的兩組網址並儲存。</li>
+          <li><strong>設定 DNS 紀錄與 SSL 模式</strong>：等 Cloudflare 狀態變為 <strong>Active</strong> 後即可新增 <code>A</code>、<code>CNAME</code> 紀錄或啟用 Tunnel。若後端主機本身已啟用 HTTPS（例如 Caddy 或 GitHub Pages），將 Cloudflare 的 <strong>SSL/TLS 模式</strong>設為 <strong>Full</strong> 即可。</li>
         </ol>
       </article>
     </main>
