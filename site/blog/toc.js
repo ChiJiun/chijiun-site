@@ -1,12 +1,113 @@
-/* 文章目錄：依文章裡有 id 的 h1～h6 自動產生，並保留標題層級的父子關係。
-   - h1 是文章標題，h2 是它的章節，h3 是章節底下的小節，以此類推；跳級（例如 h2 直接接 h4）時，掛在最近的上一層。
-   - 有子層級的項目前面有 ▸ 按鈕，可以個別展開或收合；捲動時，目前所在章節的整條路徑會自動展開並標示。
-   - 寬螢幕（>= 1360px）固定在文章右側；窄螢幕變成右下角的「目錄」按鈕，點開是浮動面板。 */
+/* 文章增強與目錄（toc.js）：
+   1. 自動產生右側／底部文章目錄（保留原有樹狀摺疊邏輯）
+   2. 頂部閱讀進度條
+   3. 自動估算閱讀時間並補入 .post-meta
+   4. h2/h3 標題旁加上 # 錨點連結（點擊複製段落網址）
+   5. 程式碼區塊（<pre>）加上語言標籤與一鍵複製（Copy）按鈕 */
 (() => {
   const post = document.querySelector('.post');
   if (!post) return;
+
+  // 1. 閱讀進度條
+  const bar = document.createElement('div');
+  bar.className = 'read-progress';
+  bar.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(bar);
+  const updateBar = () => {
+    const doc = document.documentElement;
+    const max = doc.scrollHeight - window.innerHeight;
+    const pct = max > 0 ? Math.min(100, Math.max(0, (window.scrollY / max) * 100)) : 0;
+    bar.style.width = pct.toFixed(1) + '%';
+  };
+
+  // 2. 自動計算閱讀時間並補入 .post-meta
+  const meta = post.querySelector('.post-meta');
+  if (meta && !meta.querySelector('.meta-readtime')) {
+    const text = post.textContent.replace(/\s+/g, '');
+    const mins = Math.max(1, Math.round(text.length / 450));
+    const span = document.createElement('span');
+    span.className = 'meta-item meta-readtime';
+    span.innerHTML = '<span class="meta-label">閱讀</span><span>約 ' + mins + ' 分鐘</span>';
+    meta.appendChild(span);
+  }
+
+  // 3. 為 h2 / h3 加上 # 錨點連結
+  post.querySelectorAll('h2[id], h3[id]').forEach((h) => {
+    if (h.querySelector('.heading-anchor')) return;
+    const a = document.createElement('a');
+    a.className = 'heading-anchor';
+    a.href = '#' + h.id;
+    a.textContent = '#';
+    a.setAttribute('aria-label', '複製此段落連結');
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      const url = location.origin + location.pathname + '#' + h.id;
+      history.replaceState(null, '', '#' + h.id);
+      if (navigator.clipboard) navigator.clipboard.writeText(url).catch(() => {});
+      a.textContent = '✓';
+      setTimeout(() => { a.textContent = '#'; }, 1200);
+    });
+    h.appendChild(a);
+  });
+
+  // 4. 為所有 <pre> 加上工具列與一鍵複製按鈕
+  const detectLang = (codeText, pre) => {
+    if (pre.dataset.lang) return pre.dataset.lang;
+    const t = codeText.trim();
+    if (/^(ChatGPT|Spaceship|┌|│)/.test(t)) return 'diagram';
+    if (/^\$[A-Z]|Set-Content|oci network/.test(t) && t.includes('`')) return 'powershell';
+    if (/^(sudo |curl |cloudflared |git |python|oci |ssh )/.test(t)) return 'bash';
+    if (/^\[Unit\]|^\[Service\]/.test(t)) return 'systemd';
+    if (/^(protocol:|tunnel:|ingress:)/.test(t)) return 'yaml';
+    if (/^[a-z0-9.-]+\s*\{\s*$/m.test(t) && t.includes('reverse_proxy')) return 'caddyfile';
+    if (/^\{/.test(t)) return 'json';
+    if (/^[A-Z0-9_]+=/.test(t)) return 'env';
+    return 'code';
+  };
+
+  post.querySelectorAll('pre').forEach((pre) => {
+    if (pre.parentElement && pre.parentElement.classList.contains('code-block')) return;
+    const codeEl = pre.querySelector('code');
+    const rawText = codeEl ? codeEl.textContent : pre.textContent;
+    const wrap = document.createElement('div');
+    wrap.className = 'code-block';
+
+    const head = document.createElement('div');
+    head.className = 'code-head';
+    const lang = document.createElement('span');
+    lang.textContent = detectLang(rawText, pre);
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'code-copy';
+    copyBtn.textContent = 'Copy';
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(rawText);
+        copyBtn.textContent = 'Copied!';
+        copyBtn.classList.add('copied');
+        setTimeout(() => {
+          copyBtn.textContent = 'Copy';
+          copyBtn.classList.remove('copied');
+        }, 1500);
+      } catch {
+        copyBtn.textContent = 'Failed';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1500);
+      }
+    });
+
+    head.append(lang, copyBtn);
+    pre.parentNode.insertBefore(wrap, pre);
+    wrap.append(head, pre);
+  });
+
+  // 5. 文章目錄（TOC）
   const heads = [...post.querySelectorAll('h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]')];
-  if (heads.length < 3) return;
+  if (heads.length < 3) {
+    window.addEventListener('scroll', updateBar, { passive: true });
+    updateBar();
+    return;
+  }
 
   const nav = document.createElement('nav');
   nav.className = 'toc';
@@ -25,13 +126,17 @@
   const root = document.createElement('ol');
   root.className = 'toc-root';
 
-  // 依標題層級建樹：stack 的最後一個是目前最近、層級較小的祖先
   const nodes = [];
   const stack = [];
-  heads.forEach((head, i) => {
+  heads.forEach((head) => {
     const level = Number(head.tagName[1]);
     while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
     const parent = stack[stack.length - 1] || null;
+
+    // 排除標題末尾動態插入的 '#' 錨點文字
+    const clone = head.cloneNode(true);
+    clone.querySelectorAll('.heading-anchor').forEach((el) => el.remove());
+    const labelText = clone.textContent.trim();
 
     const li = document.createElement('li');
     li.className = 'toc-item toc-l' + level;
@@ -40,7 +145,7 @@
     row.className = 'toc-row';
     const a = document.createElement('a');
     a.href = '#' + head.id;
-    a.textContent = head.textContent.trim();
+    a.textContent = labelText;
     row.appendChild(a);
     li.appendChild(row);
 
@@ -50,7 +155,6 @@
         parent.list = document.createElement('ol');
         parent.list.className = 'toc-children';
         parent.li.appendChild(parent.list);
-        // 有子層級的項目才有展開／收合按鈕
         const f = document.createElement('button');
         f.type = 'button';
         f.className = 'toc-fold';
@@ -78,7 +182,6 @@
 
   let current = nodes[0];
   const inPath = (n) => { for (let x = current; x; x = x.parent) if (x === n) return true; return false; };
-  // 使用者手動切換過就照他的；否則「目前所在章節的祖先（含自己）」自動展開
   const isOpen = (n) => (n.userOpen !== undefined ? n.userOpen : inPath(n));
 
   const render = () => {
@@ -106,12 +209,12 @@
   };
 
   const update = () => {
+    updateBar();
     let found = nodes[0];
     for (const n of nodes) {
       if (n.head.getBoundingClientRect().top <= 130) found = n;
       else break;
     }
-    // 捲到最底時，最後幾節的標題可能到不了判斷線，直接以最後一節為目前位置
     if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) found = nodes[nodes.length - 1];
     if (found === current && nav.dataset.ready) return;
     current = found;

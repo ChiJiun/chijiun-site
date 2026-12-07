@@ -15,7 +15,7 @@
       try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}
     </script>
     <link rel="stylesheet" href="../styles.css?v=fa4d8c20" />
-    <link rel="stylesheet" href="blog.css?v=95e27134" />
+    <link rel="stylesheet" href="blog.css?v=910230dd" />
   </head>
   <body class="blog">
     <a class="skip" href="#main">跳到主要內容</a>
@@ -38,6 +38,15 @@
           <div class="post-meta"><span class="meta-item"><span class="meta-label">撰稿</span><time datetime="2026-11-14">2026-11-14</time></span><span class="meta-item"><span class="meta-label">最後編輯</span><time datetime="2026-11-14">2026-11-14</time></span></div>
           <p class="lead">DevSpace 是一個 MCP 伺服器，讓 ChatGPT 能讀寫專案檔案、執行指令。我原本把它跑在自己的電腦上、再用 ngrok 對外，缺點是電腦必須一直開著。這篇記錄我把它搬到一台免費的雲端主機、改用自己的網域，並在 ChatGPT 加入成自訂外掛的流程。</p>
         </header>
+
+        <details class="series-box">
+          <summary><span>系列文章：<strong>雲端 AI 開發環境建置（2 / 3）</strong></span></summary>
+          <ol class="series-list">
+            <li><a href="oracle-free-arm-vm.html">Oracle 免費 ARM 主機：先升級 PAYG 才建得起來</a></li>
+            <li class="cur">把 DevSpace 搬到雲端主機：不開電腦，用 ChatGPT 操作專案（本篇）</li>
+            <li><a href="devspace-gemini-local.html">把 DevSpace 的 MCP 接上 Gemini：為什麼接、怎麼接、我的設定</a></li>
+          </ol>
+        </details>
 
         <div class="callout warn">
           <p><strong>這類工具有時效性。</strong>ChatGPT 的外掛（MCP）功能、可用方案與介面仍在變動，下面的畫面與名稱是 2026-11-14 的狀況。動手前請先看 <a href="https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt" target="_blank" rel="noopener">OpenAI 說明中心的這一篇</a>，以官方當下的寫法為準。細節見文末的「時效性與使用條件」。</p>
@@ -244,12 +253,23 @@ curl -s https://dev.&lt;你的網域&gt;/.well-known/oauth-authorization-server<
           <li><strong>DevSpace 本身</strong>：這是還在變動的開源專案，我的 fork 是以較舊的版本為基礎，之後要追上游需要合併。</li>
         </ul>
         <p>建議把「官方說明中心的頁面」當成唯一可靠的來源；這篇只是我當下的紀錄，不會自動更新。</p>
+      
+        <nav class="post-nav" aria-label="文章導覽">
+          <a class="prev" href="oracle-free-arm-vm.html">
+            <span class="nav-dir">← 上一篇</span>
+            <span class="nav-title">Oracle 免費 ARM 主機：先升級 PAYG 才建得起來</span>
+          </a>
+          <a class="next" href="devspace-gemini-local.html">
+            <span class="nav-dir">下一篇 →</span>
+            <span class="nav-title">把 DevSpace 的 MCP 接上 Gemini：為什麼接、怎麼接、我的設定</span>
+          </a>
+        </nav>
       </article>
     </main>
 
     <footer class="footer wrap">© 2026 翁祺鈞 Chi-Jiun Wong</footer>
 
-    <script src="toc.js?v=e5c090b1" defer></script>
+    <script src="toc.js?v=b8f1be0a" defer></script>
     <script>
       document.getElementById('theme').addEventListener('click', () => {
         const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';

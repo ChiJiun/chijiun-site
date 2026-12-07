@@ -15,7 +15,7 @@
       try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}
     </script>
     <link rel="stylesheet" href="../styles.css?v=fa4d8c20" />
-    <link rel="stylesheet" href="blog.css?v=95e27134" />
+    <link rel="stylesheet" href="blog.css?v=910230dd" />
   </head>
   <body class="blog">
     <a class="skip" href="#main">跳到主要內容</a>
@@ -139,12 +139,20 @@
           <li><strong>回 Spaceship 修改 Nameserver</strong>：進入 Spaceship 的 <strong>Domain Manager</strong>，找到該網域的 <strong>Nameservers</strong> 設定，改選 <strong>Custom Nameservers</strong>，貼上 Cloudflare 給的兩組網址並儲存。</li>
           <li><strong>設定 DNS 紀錄與 SSL 模式</strong>：等 Cloudflare 狀態變為 <strong>Active</strong> 後即可新增 <code>A</code>、<code>CNAME</code> 紀錄或啟用 Tunnel。若後端主機本身已啟用 HTTPS（例如 Caddy 或 GitHub Pages），將 Cloudflare 的 <strong>SSL/TLS 模式</strong>設為 <strong>Full</strong> 即可。</li>
         </ol>
+      
+        <nav class="post-nav" aria-label="文章導覽">
+          <a class="prev" href="devspace-gemini-local.html">
+            <span class="nav-dir">← 上一篇</span>
+            <span class="nav-title">把 DevSpace 的 MCP 接上 Gemini：為什麼接、怎麼接、我的設定</span>
+          </a>
+          <div></div>
+        </nav>
       </article>
     </main>
 
     <footer class="footer wrap">© 2026 翁祺鈞 Chi-Jiun Wong</footer>
 
-    <script src="toc.js?v=e5c090b1" defer></script>
+    <script src="toc.js?v=b8f1be0a" defer></script>
     <script>
       document.getElementById('theme').addEventListener('click', () => {
         const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';

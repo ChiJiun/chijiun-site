@@ -15,7 +15,7 @@
       try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}
     </script>
     <link rel="stylesheet" href="../styles.css?v=fa4d8c20" />
-    <link rel="stylesheet" href="blog.css?v=95e27134" />
+    <link rel="stylesheet" href="blog.css?v=910230dd" />
   </head>
   <body class="blog">
     <a class="skip" href="#main">跳到主要內容</a>
@@ -38,6 +38,15 @@
           <div class="post-meta"><span class="meta-item"><span class="meta-label">撰稿</span><time datetime="2026-12-04">2026-12-04</time></span><span class="meta-item"><span class="meta-label">最後編輯</span><time datetime="2026-12-04">2026-12-04</time></span></div>
           <p class="lead">上一篇（<a href="devspace-vm-chatgpt.html">把 DevSpace 搬到雲端主機，用 ChatGPT 操作專案</a>）講部署。這篇講的是：同一個 MCP 怎麼接給 Gemini，以及我為什麼要接。</p>
         </header>
+
+        <details class="series-box">
+          <summary><span>系列文章：<strong>雲端 AI 開發環境建置（3 / 3）</strong></span></summary>
+          <ol class="series-list">
+            <li><a href="oracle-free-arm-vm.html">Oracle 免費 ARM 主機：先升級 PAYG 才建得起來</a></li>
+            <li><a href="devspace-vm-chatgpt.html">把 DevSpace 搬到雲端主機：不開電腦，用 ChatGPT 操作專案</a></li>
+            <li class="cur">把 DevSpace 的 MCP 接上 Gemini：為什麼接、怎麼接、我的設定（本篇）</li>
+          </ol>
+        </details>
 
         <div class="callout warn">
           <p><strong>實測範圍。</strong>下面的註冊失敗排查、Cloudflare Tunnel、登入後自動啟動都是我實際做過並驗證的。Gemini 授權後呼叫工具也已經成功。Gemini 的介面與額度規則會變，以官方為準。</p>
@@ -111,12 +120,23 @@ cloudflared tunnel run devspace-local</code></pre>
           <li>Gemini 的自訂 MCP 連接畫面是 2026-12-04 的樣子，之後可能改。Google 送出的重新導向網域也可能增減，再失敗時可用同樣方法看實際請求。</li>
           <li>Google 與 OpenAI 的額度規則都會變，這篇只記錄 2026-12-04 查到的概況。</li>
         </ul>
+      
+        <nav class="post-nav" aria-label="文章導覽">
+          <a class="prev" href="devspace-vm-chatgpt.html">
+            <span class="nav-dir">← 上一篇</span>
+            <span class="nav-title">把 DevSpace 搬到雲端主機：不開電腦，用 ChatGPT 操作專案</span>
+          </a>
+          <a class="next" href="spaceship-domain-cloudflare-dns.html">
+            <span class="nav-dir">下一篇 →</span>
+            <span class="nav-title">買一個自己的網域能幹嘛？Spaceship 費用比較與 Cloudflare 設定流程</span>
+          </a>
+        </nav>
       </article>
     </main>
 
     <footer class="footer wrap">© 2026 翁祺鈞 Chi-Jiun Wong</footer>
 
-    <script src="toc.js?v=e5c090b1" defer></script>
+    <script src="toc.js?v=b8f1be0a" defer></script>
     <script>
       document.getElementById('theme').addEventListener('click', () => {
         const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';

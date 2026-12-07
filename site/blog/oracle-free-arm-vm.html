@@ -15,7 +15,7 @@
       try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}
     </script>
     <link rel="stylesheet" href="../styles.css?v=fa4d8c20" />
-    <link rel="stylesheet" href="blog.css?v=95e27134" />
+    <link rel="stylesheet" href="blog.css?v=910230dd" />
   </head>
   <body class="blog">
     <a class="skip" href="#main">跳到主要內容</a>
@@ -38,6 +38,15 @@
           <div class="post-meta"><span class="meta-item"><span class="meta-label">撰稿</span><time datetime="2026-11-13">2026-11-13</time></span><span class="meta-item"><span class="meta-label">最後編輯</span><time datetime="2026-11-17">2026-11-17</time></span></div>
           <p class="lead">Oracle Cloud 的 Always Free 有一台不會到期的免費 ARM 主機（2 核、12 GB 記憶體）。用免費帳號去建，多半只會得到 <code>Out of host capacity</code>；把帳號升級成 Pay As You Go（PAYG）之後，通常馬上就建得起來，額度內仍然不收費。我自己也是綁卡升級之後，不到一小時就建起來了。</p>
         </header>
+
+        <details class="series-box">
+          <summary><span>系列文章：<strong>雲端 AI 開發環境建置（1 / 3）</strong></span></summary>
+          <ol class="series-list">
+            <li class="cur">Oracle 免費 ARM 主機：先升級 PAYG 才建得起來（本篇）</li>
+            <li><a href="devspace-vm-chatgpt.html">把 DevSpace 搬到雲端主機：不開電腦，用 ChatGPT 操作專案</a></li>
+            <li><a href="devspace-gemini-local.html">把 DevSpace 的 MCP 接上 Gemini：為什麼接、怎麼接、我的設定</a></li>
+          </ol>
+        </details>
 
         <h2 id="capacity">免費帳號為什麼建不起來</h2>
         <p>A1（<code>VM.Standard.A1.Flex</code>）是 Always Free 裡最搶手的規格。<a href="https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm" target="_blank" rel="noopener">官方文件</a>對 <code>Out of host capacity</code> 的解釋是：home region 暫時沒有 Always Free 規格的容量，可以換 Availability Domain、過一陣子再試，或升級成 PAYG。Always Free 的主機只能建在註冊時選的 home region，註冊後不能改，所以沒辦法靠換區域避開。</p>
@@ -263,12 +272,20 @@ sudo systemctl reload caddy</code></pre>
           <li><strong><code>file://</code> 路徑與 BOM</strong>：Windows 路徑要用正斜線（<code>file://C:/路徑/x.json</code>）；JSON 檔不能有 BOM，5.1 的 <code>Set-Content -Encoding utf8</code> 會加，結果是 <code>must be in JSON format</code>，要改用 UTF-8（不含 BOM）寫檔。</li>
           <li><strong>腳本的 ID 與 IP 是空的</strong>：成功後我的腳本用 python 從回應解析主機 ID，解析失敗，log 與結果檔裡的 ID 與 IP 都是空的；主機已建好，用 <code>oci compute instance list</code> 與 <code>list-vnics</code> 查到 IP。</li>
         </ul>
+      
+        <nav class="post-nav" aria-label="文章導覽">
+          <div></div>
+          <a class="next" href="devspace-vm-chatgpt.html">
+            <span class="nav-dir">下一篇 →</span>
+            <span class="nav-title">把 DevSpace 搬到雲端主機：不開電腦，用 ChatGPT 操作專案</span>
+          </a>
+        </nav>
       </article>
     </main>
 
     <footer class="footer wrap">© 2026 翁祺鈞 Chi-Jiun Wong</footer>
 
-    <script src="toc.js?v=e5c090b1" defer></script>
+    <script src="toc.js?v=b8f1be0a" defer></script>
     <script>
       document.getElementById('theme').addEventListener('click', () => {
         const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';

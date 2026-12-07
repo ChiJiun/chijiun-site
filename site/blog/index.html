@@ -14,7 +14,7 @@
       try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}
     </script>
     <link rel="stylesheet" href="../styles.css?v=fa4d8c20" />
-    <link rel="stylesheet" href="blog.css?v=95e27134" />
+    <link rel="stylesheet" href="blog.css?v=910230dd" />
   </head>
   <body class="blog">
     <a class="skip" href="#main">跳到主要內容</a>
@@ -31,12 +31,95 @@
     <main id="main" class="blog-wrap">
       <h1 class="blog-head">文章</h1>
 
-      <ul class="post-list">
-        <li><a href="spaceship-domain-cloudflare-dns.html"><time datetime="2026-12-06">2026-12-06</time><h2>買一個自己的網域能幹嘛？Spaceship 費用比較與 Cloudflare 設定流程</h2></a></li>
-        <li><a href="devspace-gemini-local.html"><time datetime="2026-12-04">2026-12-04</time><h2>把 DevSpace 的 MCP 接上 Gemini：為什麼接、怎麼接、我的設定</h2></a></li>
-        <li><a href="devspace-vm-chatgpt.html"><time datetime="2026-11-14">2026-11-14</time><h2>把 DevSpace 搬到雲端主機：不開電腦，用 ChatGPT 操作專案</h2></a></li>
-        <li><a href="oracle-free-arm-vm.html"><time datetime="2026-11-13">2026-11-13</time><h2>Oracle 免費 ARM 主機：先升級 PAYG 才建得起來</h2></a></li>
+      <div class="blog-toolbar" aria-label="文章篩選與搜尋">
+        <div class="tag-bar" role="tablist">
+          <button class="tag-btn active" type="button" data-tag="all">全部 (4)</button>
+          <button class="tag-btn" type="button" data-tag="Cloudflare">Cloudflare</button>
+          <button class="tag-btn" type="button" data-tag="Oracle Cloud">Oracle Cloud</button>
+          <button class="tag-btn" type="button" data-tag="MCP">MCP</button>
+          <button class="tag-btn" type="button" data-tag="自架主機">自架主機</button>
+        </div>
+        <input id="blog-search" class="blog-search" type="search" placeholder="搜尋標題或關鍵字…" aria-label="搜尋文章" />
+      </div>
+
+      <ul class="post-list" id="post-list">
+        <li data-tags="Cloudflare,網域,DNS">
+          <a href="spaceship-domain-cloudflare-dns.html">
+            <div class="item-side">
+              <time datetime="2026-12-06">2026-12-06</time>
+              <span class="item-sub item-event">事件 2026-10-25</span>
+              <span class="item-sub">修訂 2026-12-07</span>
+            </div>
+            <div>
+              <h2>買一個自己的網域能幹嘛？Spaceship 費用比較與 Cloudflare 設定流程</h2>
+              <p class="item-desc">用自有網域取代 ngrok 隨機網址與月費，比較 Spaceship（首年優惠碼實付 $2.90）與 Cloudflare 續約價差及 DNS 接管步驟。</p>
+              <div class="item-tags">
+                <span class="post-tag">Cloudflare</span>
+                <span class="post-tag">網域</span>
+                <span class="post-tag">DNS</span>
+              </div>
+            </div>
+          </a>
+        </li>
+
+        <li data-tags="MCP,Gemini,Cloudflare,自架主機">
+          <a href="devspace-gemini-local.html">
+            <div class="item-side">
+              <time datetime="2026-12-04">2026-12-04</time>
+              <span class="item-sub">修訂 2026-12-04</span>
+            </div>
+            <div>
+              <span class="post-series-badge">系列 · 雲端 AI 開發環境 (3/3)</span>
+              <h2>把 DevSpace 的 MCP 接上 Gemini：為什麼接、怎麼接、我的設定</h2>
+              <p class="item-desc">排查 Gemini 連接自訂 MCP 時動態註冊失敗的三個 OAuth 重新導向網域，以及本機 Cloudflare Tunnel 與自動啟動設定。</p>
+              <div class="item-tags">
+                <span class="post-tag">MCP</span>
+                <span class="post-tag">Gemini</span>
+                <span class="post-tag">Cloudflare</span>
+              </div>
+            </div>
+          </a>
+        </li>
+
+        <li data-tags="MCP,Oracle Cloud,Cloudflare,自架主機">
+          <a href="devspace-vm-chatgpt.html">
+            <div class="item-side">
+              <time datetime="2026-11-14">2026-11-14</time>
+              <span class="item-sub">修訂 2026-11-14</span>
+            </div>
+            <div>
+              <span class="post-series-badge">系列 · 雲端 AI 開發環境 (2/3)</span>
+              <h2>把 DevSpace 搬到雲端主機：不開電腦，用 ChatGPT 操作專案</h2>
+              <p class="item-desc">用免費 ARM 主機、systemd 沙箱、Caddy 反向代理與 Cloudflare 取代本機加 ngrok，建立 24 小時在線的 MCP 伺服器。</p>
+              <div class="item-tags">
+                <span class="post-tag">MCP</span>
+                <span class="post-tag">Oracle Cloud</span>
+                <span class="post-tag">自架主機</span>
+              </div>
+            </div>
+          </a>
+        </li>
+
+        <li data-tags="Oracle Cloud,自架主機,Cloudflare">
+          <a href="oracle-free-arm-vm.html">
+            <div class="item-side">
+              <time datetime="2026-11-13">2026-11-13</time>
+              <span class="item-sub">修訂 2026-11-17</span>
+            </div>
+            <div>
+              <span class="post-series-badge">系列 · 雲端 AI 開發環境 (1/3)</span>
+              <h2>Oracle 免費 ARM 主機：先升級 PAYG 才建得起來</h2>
+              <p class="item-desc">解決 Always Free A1 容量不足的升級 PAYG 實測、避免超額計費的硬上限設定，以及 Caddy 靜態網站與自動同步部署。</p>
+              <div class="item-tags">
+                <span class="post-tag">Oracle Cloud</span>
+                <span class="post-tag">自架主機</span>
+                <span class="post-tag">Cloudflare</span>
+              </div>
+            </div>
+          </a>
+        </li>
       </ul>
+      <div id="empty-filter" class="empty-filter" hidden>沒有符合篩選條件的文章。</div>
     </main>
 
     <footer class="footer wrap">© 2026 翁祺鈞 Chi-Jiun Wong</footer>
@@ -47,6 +130,36 @@
         document.documentElement.dataset.theme = next;
         try { localStorage.setItem('theme', next); } catch {}
       });
+
+      const items = [...document.querySelectorAll('#post-list > li')];
+      const tagBtns = [...document.querySelectorAll('.tag-btn')];
+      const searchInput = document.getElementById('blog-search');
+      const emptyEl = document.getElementById('empty-filter');
+      let activeTag = 'all';
+
+      const applyFilter = () => {
+        const q = searchInput.value.trim().toLowerCase();
+        let visible = 0;
+        items.forEach((li) => {
+          const tags = (li.dataset.tags || '').split(',');
+          const matchTag = activeTag === 'all' || tags.includes(activeTag);
+          const matchText = !q || li.textContent.toLowerCase().includes(q);
+          const show = matchTag && matchText;
+          li.hidden = !show;
+          if (show) visible++;
+        });
+        emptyEl.hidden = visible > 0;
+      };
+
+      tagBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          tagBtns.forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          activeTag = btn.dataset.tag;
+          applyFilter();
+        });
+      });
+      searchInput.addEventListener('input', applyFilter);
     </script>
   </body>
 </html>
