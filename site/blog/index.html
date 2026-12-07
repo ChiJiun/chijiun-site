@@ -33,16 +33,36 @@
 
       <div class="blog-toolbar" aria-label="文章篩選與搜尋">
         <div class="tag-bar" role="tablist">
-          <button class="tag-btn active" type="button" data-tag="all">全部 (4)</button>
+          <button class="tag-btn active" type="button" data-tag="all">全部 (5)</button>
           <button class="tag-btn" type="button" data-tag="Cloudflare">Cloudflare</button>
           <button class="tag-btn" type="button" data-tag="Oracle Cloud">Oracle Cloud</button>
           <button class="tag-btn" type="button" data-tag="MCP">MCP</button>
           <button class="tag-btn" type="button" data-tag="自架主機">自架主機</button>
+          <button class="tag-btn" type="button" data-tag="VPN">VPN</button>
         </div>
         <input id="blog-search" class="blog-search" type="search" placeholder="搜尋標題或關鍵字…" aria-label="搜尋文章" />
       </div>
 
       <ul class="post-list" id="post-list">
+        <li data-tags="VPN,自架主機,Oracle Cloud">
+          <a href="selfhosted-vpn-gateway.html">
+            <div class="item-side">
+              <time datetime="2026-12-07">2026-12-07</time>
+              <span class="item-sub item-event">事件 2026-12-06</span>
+              <span class="item-sub">修訂 2026-12-07</span>
+            </div>
+            <div>
+              <h2>為了去交換一學期不卡關，我把自建 VPN 整合成一套可重現的開源腳本</h2>
+              <p class="item-desc">針對中國大陸一學期交換的連線干擾與晚高峰丟包，將雙核心協定、Linux BBR 調校、一鍵換鑰與訂閱分流整合成 ChiJiun/selfhosted-vpn，並隔離私鑰與機密。</p>
+              <div class="item-tags">
+                <span class="post-tag">VPN</span>
+                <span class="post-tag">自架主機</span>
+                <span class="post-tag">Oracle Cloud</span>
+              </div>
+            </div>
+          </a>
+        </li>
+
         <li data-tags="Cloudflare,網域,DNS">
           <a href="spaceship-domain-cloudflare-dns.html">
             <div class="item-side">
