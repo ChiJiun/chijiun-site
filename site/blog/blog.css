@@ -19,7 +19,10 @@ body.blog .footer { border-inline: 0; }
 .back { display: inline-block; margin-bottom: 28px; font: 14px var(--mono); color: var(--dim); text-decoration: none; }
 .back:hover { color: var(--accent); }
 .post h1 { font-size: clamp(30px, 5vw, 42px); line-height: 1.3; font-weight: 800; letter-spacing: -.01em; }
-.post .post-meta { display: block; margin-top: 14px; }
+.post .post-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 14px; }
+.post .post-meta .meta-item { display: inline-flex; align-items: center; gap: 6px; }
+.post .post-meta .meta-label { color: var(--field); }
+.post .post-meta .meta-event { color: var(--accent); }
 .post .lead { margin-top: 24px; font-size: 18px; }
 .post h2 { position: relative; margin-top: 56px; padding-bottom: 10px; font-size: 26px; line-height: 1.4; font-weight: 800; }
 .post h2::after { content: ""; position: absolute; left: 0; bottom: 0; width: 44px; height: 3px; background: var(--accent); }
