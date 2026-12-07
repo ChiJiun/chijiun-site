@@ -3,9 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>為了去交換一學期不卡關，我把自建 VPN 整合成一套可重現的開源腳本 · 翁祺鈞</title>
-    <meta name="description" content="為了中國大陸一學期交換的日常連線與晚高峰抗丟包需求，將雙核心（Xray-core + sing-box）協定、Linux BBR 調校、一鍵換鑰與訂閱分流整合成可重現的開源專案 ChiJiun/selfhosted-vpn。" />
-    <meta property="og:title" content="為了去交換一學期不卡關，我把自建 VPN 整合成一套可重現的開源腳本" />
+    <title>在現有免費主機上自建 VPN：把雙核心與訂閱分流整合成開源腳本 · 翁祺鈞</title>
+    <meta name="description" content="有規劃去中國大陸但尚未確定，主要希望在既有免費主機上準備一套自己可掌控、低成本的 VPN 方案；將雙核心協定、Linux BBR 調校、一鍵換鑰與訂閱分流整合成開源專案。" />
+    <meta property="og:title" content="在現有免費主機上自建 VPN：把雙核心與訂閱分流整合成開源腳本" />
     <meta property="og:description" content="整理雙核心協定搭配、系統網路調校、一鍵換鑰與訂閱分流思路，並把私鑰與機密隔離開來的實戰筆記。" />
     <meta property="og:type" content="article" />
     <meta name="theme-color" content="#0c0c0b" />
@@ -33,41 +33,41 @@
 
       <article class="post">
         <header>
-          <h1 id="top">為了去交換一學期不卡關，我把自建 VPN 整合成一套可重現的開源腳本</h1>
+          <h1 id="top">在現有免費主機上自建 VPN：把雙核心與訂閱分流整合成開源腳本</h1>
           <div class="post-meta"><span class="meta-item meta-event"><span class="meta-label">事情時間</span><time datetime="2026-12-06">2026-12-06</time></span><span class="meta-item"><span class="meta-label">撰稿</span><time datetime="2026-12-07">2026-12-07</time></span><span class="meta-item"><span class="meta-label">最後編輯</span><time datetime="2026-12-07">2026-12-07</time></span></div>
-          <p class="lead">接下來要去中國大陸交換一學期，對跨海網路最真實的焦慮大概就是兩件事：白天或特定網路下連線突然被干擾，以及到了晚上用網尖峰時段，跨境海纜丟包到連網頁或遠端連線都卡成 PPT。與其每次重裝主機就翻一次零散的設定檔，或是把所有希望寄託在別人寫好的肥大面板上，我乾脆把這套自建方案整理成 <a href="https://github.com/ChiJiun/selfhosted-vpn" target="_blank" rel="noopener">ChiJiun/selfhosted-vpn</a>——我的目的很直接：打造一套輕量、能自動化維運、而且把金鑰與機密隔得乾乾淨淨的私人連線方案，讓我安心撐過整學期的交換生活與日常開發。</p>
+          <p class="lead">我目前有規劃去中國大陸，但還不確定是否成行；最單純的想法就是，萬一真的過去，希望手邊有一套在現有免費主機額度內就能跑、自己管得住的 VPN 可以用。與其每次重裝環境就翻一次零散的設定檔，或是把所有希望寄託在別人的肥大面板上，我把這套做法整理成 <code>ChiJiun/selfhosted-vpn</code>（GitHub 倉庫 <code>ChiJiun/selfhosted-vpn</code>），把雙核心協定、網路調校、一鍵換鑰與訂閱分流收進同一組腳本。</p>
         </header>
 
-        <h2 id="why">為什麼要自己架一套？我的核心考量</h2>
+        <h2 id="why">為什麼自己架一套</h2>
         <ul>
-          <li><strong>一條路走不通，就換另一條路：</strong>不同時段與網路環境的表現差很多。我用 <strong>VLESS + XTLS-Vision + Reality</strong> 當日常主力，借用真實網站的 TLS 1.3 特徵做偽裝，不用另外買網域或折騰公開憑證，遇到對 UDP 比較嚴格的網路也比較好穿透；另外再搭 <strong>Hysteria 2</strong>（QUIC + BBR 與大一點的 UDP 緩衝區）當作晚高峰高丟包時的加速備援，並透過 <code>sing-box</code> 路線補上 <strong>AnyTLS</strong> 做多一層備援。</li>
-          <li><strong>要好用、要能一鍵換鑰，但不想養重型面板：</strong>現成面板功能很齊全，但佔記憶體、更新與資安邊界也得自己盯著。我另外寫了輕量控制面板與訂閱端點（支援 Base64、Clash / Mihomo 與 <code>sing-box</code> 格式，也把中國大陸與 <code>*.edu.cn</code> 校園網直連規則包進去），臨時借朋友測完想收回權限時，一鍵換鑰就能讓舊連結失效；後台則預設只聽本機 <code>127.0.0.1</code>，不隨便把管理介面攤在公網上。</li>
-          <li><strong>公開腳本歸公開，私鑰與機密絕不上傳：</strong><a href="https://github.com/ChiJiun/selfhosted-vpn" target="_blank" rel="noopener">ChiJiun/selfhosted-vpn</a> 放的是安裝腳本、設定範本、核心網路調校與輪換腳本；執行後產生的私鑰、憑證、連線連結與本機環境設定，通通交給 <code>.gitignore</code> 擋掉。之後換台機器（ARM64 或 AMD64 都可以）想重起爐灶，照著流程跑一遍就能重現。</li>
+          <li><strong>一條路走不通，就換另一條路：</strong>不同時段與網路環境的表現差很多。我用 <strong>VLESS + XTLS-Vision + Reality</strong> 當日常主力，借用真實網站的 TLS 1.3 特徵做偽裝，不用另外買網域或折騰公開憑證，遇到對 UDP 比較嚴格的網路也比較好穿透；另外再搭 <strong>Hysteria 2</strong>（QUIC + BBR 與較大的 UDP 緩衝區）當作晚高峰高丟包時的加速備援，並透過 <code>sing-box</code> 路線補上 <strong>AnyTLS</strong> 做多一層備援。</li>
+          <li><strong>要能一鍵換鑰與分流，但不想養重型面板：</strong>現成面板功能很齊全，但佔記憶體、更新與資安邊界也得自己盯著。我另外寫了輕量控制面板與訂閱端點（支援 Base64、Clash / Mihomo 與 <code>sing-box</code> 格式，也把中國大陸與 <code>*.edu.cn</code> 直連規則包進去），臨時借朋友測完想收回權限時，一鍵換鑰就能讓舊連結失效；後台則預設只聽本機 <code>127.0.0.1</code>，不隨便把管理介面攤在公網上。</li>
+          <li><strong>公開腳本歸公開，私鑰與機密絕不上傳：</strong><code>ChiJiun/selfhosted-vpn</code> 放的是安裝腳本、設定範本、核心網路調校與輪換腳本；執行後產生的私鑰、憑證、連線連結與本機環境設定，通通交給 <code>.gitignore</code> 擋掉。之後換台機器（ARM64 或 AMD64 都可以）想重起爐灶，照著流程跑一遍就能重現。</li>
         </ul>
 
-        <h2 id="arch">整套東西怎麼運作？</h2>
-        <p>我把架構拆成三個互相配合的層次，讓它既輕量又好維護：</p>
+        <h2 id="arch">架構與運作</h2>
+        <p>我把整套方案拆成三個互相配合的部分，讓它既輕量又好維護：</p>
         <ol>
           <li><strong>雙核心並行（<code>Xray-core</code> + <code>sing-box</code>）：</strong>兩個引擎各自跑在獨立連接埠上互不打架，並交給 <code>systemd</code> 顧開機自啟與意外重啟；一個顧穩健的雙協定主力與備援，另一個把 <code>AnyTLS</code> 與多協定彈性補齊。</li>
           <li><strong>Linux 核心網路調校（<code>enable-root-setup.sh</code>）：</strong>順手把 <strong>TCP BBR</strong>、<code>fq</code> 佇列與 UDP 收發緩衝區上限開起來，讓高延遲、容易丟包的跨海鏈路在尖峰時段少一點卡頓。</li>
           <li><strong>換鑰與訂閱整合（<code>rotate-key.sh</code> 與控制面板）：</strong>把多條節點整合成單一訂閱入口，不管是電腦端用 Clash Verge Rev、v2rayN，還是手機端用 Hiddify、v2rayNG、Shadowrocket，匯入後把分流調好就能日常使用。</li>
         </ol>
 
-        <h2 id="deploy">實際部署與日常顧起來的大致步驟</h2>
+        <h2 id="steps">部署與使用流程</h2>
         <ol>
-          <li><strong>拉下倉庫並初始化：</strong>把 <a href="https://github.com/ChiJiun/selfhosted-vpn" target="_blank" rel="noopener">ChiJiun/selfhosted-vpn</a> clone 到伺服器，執行初始化腳本抓對應架構的核心執行檔、生出隨機金鑰與自簽憑證，並產出本機設定與連線資訊。</li>
+          <li><strong>拉下倉庫並初始化：</strong>把 <code>ChiJiun/selfhosted-vpn</code> 複製到伺服器，執行初始化腳本抓對應架構的核心執行檔、生出隨機金鑰與自簽憑證，並產出本機設定與連線資訊。</li>
           <li><strong>套用系統調整與放行防火牆：</strong>跑系統初始化腳本開啟 BBR、放行本機防火牆與註冊 <code>systemd</code> 服務；同時別忘了去雲端主機後台把對應的 TCP / UDP 埠放行，不然本機有開、外網還是進不來。</li>
-          <li><strong>實測分流並留好備援：</strong>連上去之後先測一輪海外連線與中國大陸、校園網直連有沒有正常分流，也建議順手備好備用 SNI 與冷備援主機，真遇到單一節點抽風時才不會慌。</li>
+          <li><strong>實測分流並留好備援：</strong>連上去之後先測一輪跨海連線與中國大陸直連有沒有正常分流，也建議順手備好備用 SNI 與冷備援主機，真遇到單一節點抽風時才不會慌。</li>
         </ol>
 
-        <h2 id="notes">寫完、跑通之後的幾個小提醒</h2>
+        <h2 id="notes">實務提醒</h2>
         <ul>
           <li><strong>沒實際連過都不算真的跑通：</strong>服務有沒有起來、雲端與本機防火牆有沒有開對、客戶端規則有沒有生效，一步步對過比瞎猜快得多。</li>
           <li><strong>控制後台別亂露在公網：</strong>涉及金鑰與訂閱 Token 的介面，維持本機監聽或只透過受控反向代理放行訂閱路徑，資安上會安心很多。</li>
-          <li><strong>多留一條後路最踏實：</strong>交換期間網路狀況多變，多備一種協定、多裝一套備用客戶端、甚至多留一台冷備援主機，關鍵時刻真的會救命。</li>
+          <li><strong>多留一條後路最踏實：</strong>跨海網路狀況多變，多備一種協定、多裝一套備用客戶端、甚至多留一台冷備援主機，真要用到的時候會省事很多。</li>
         </ul>
 
-        <p>專案原始碼與使用說明在這裡：<a href="https://github.com/ChiJiun/selfhosted-vpn" target="_blank" rel="noopener">https://github.com/ChiJiun/selfhosted-vpn</a></p>
+        <p>專案存放於 GitHub 的 <code>ChiJiun/selfhosted-vpn</code> 倉庫，包含安裝、啟用、輪換密鑰與訂閱後端腳本。</p>
 
         <nav class="post-nav" aria-label="文章導覽">
           <a class="prev" href="spaceship-domain-cloudflare-dns.html">
