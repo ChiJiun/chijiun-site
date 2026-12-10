@@ -107,17 +107,11 @@ set compute-memory quota standard-a1-memory-count to 12 in tenancy</code></pre><
         </ul>
 
         <h2 id="resize-4-24">2026-12-09：原地升級到 4 核 / 24 GB</h2>
-        <p>上次建機主要靠 Claude 協助操作，這次改用 Muse（Meta 的個人 AI agent）。我給的邊界很明確：升級後的用量要符合免費額度。Muse 實際做的步驟如下：</p>
-        <ol>
-          <li><strong>先查證，不直接 resize。</strong>它先查官方價目表：付費帳號每月有 3,000 OCPU 小時、18,000 GB 小時的免費額度；4 核 / 24 GB 全月運行（31 天）是 2,976 OCPU 小時、17,856 GB 小時，符合額度。</li>
-          <li><strong>進 Console 核對帳號。</strong>用我保存的登入資訊進 Oracle Console，我核准 MFA 推播；它確認帳號是 PAYG、home region 東京、既有 A1 是 2 核 / 12 GB（開機磁碟 75 GB），另有一台 Always Free 的 AMD Micro（50 GB），磁碟合計 125 GB，低於 200 GB 總量；A1 limit 沒有被封頂在 2 / 12，Edit shape 可以選 4 / 24 並註明適用 Always Free，本期費用當時是 0。</li>
-          <li><strong>建立 API key 認證。</strong>它在本機產生 OCI API 金鑰對，私鑰留在本機 <code>~/.oci</code>，只把公鑰加到我的 Oracle 使用者設定，再完成 OCI CLI 設定。剛建立的金鑰偶爾回 401，屬傳播延遲，重試幾次就正常，不要誤判成金鑰壞掉。</li>
-          <li><strong>寫容量重試腳本。</strong>腳本預設 dry-run，要加 <code>--execute</code> 才會動；resize 前先讀目前規格，確認是 A1 Flex 且尚未達目標；只在 <code>Out of host capacity</code>、429、5xx、timeout 這類可重試錯誤時約每 60 秒重試，遇到 limit、quota、auth 或參數錯誤就停，避免無意義重打或誤開付費資源。</li>
-          <li><strong>執行與監控。</strong>21:26 第 1 次嘗試回 <code>Out of host capacity</code>，21:29 第 2 次同樣容量不足，21:32 第 3 次送出後在 21:33 成功。主機重開機後回到 <code>RUNNING</code>，規格確認為 4 OCPU / 24 GB，IP、磁碟與資料保留，不需要刪機重建。</li>
-          <li><strong>重開機後檢查服務。</strong>resize 會重開機：systemd 已 enable 的服務、設了 restart policy 的 Docker 容器通常會自己回來，手動在 tmux、screen 或 nohup 跑的程序不會。監控在重開機後確實看到多個服務停止，所以升級前應先盤點服務與啟動方式，升級後逐一驗證程序與監聽 port。</li>
-        </ol>
-        <p>兩個補充：AMD Micro 是另一份獨立額度（最多 2 台），不吃 A1 的 OCPU 小時，共用的只有 200 GB 磁碟與每月 10 TB 出站流量；home region 註冊時選定就不能改，家人各自註冊時可以分散 region（例如東京、Phoenix、Frankfurt）當不同地區的出口，但一人只能一個免費帳戶，換 email 或換卡多開違反 Oracle 規則，可能被停權或終止。</p>
-        <p>用量對照規定：4 OCPU / 24 GB 全月運行（31 天）是 2,976 OCPU 小時、17,856 GB 小時，在付費帳號每月 3,000 OCPU 小時、18,000 GB 小時的免費額度內；磁碟合計 125 GB，也低於 200 GB 總量。</p>
+        <p>原本我把 A1 固定在 2 核 / 12 GB，後來算了一下額度：Oracle 價目表規定付費帳號每月有 3,000 OCPU 小時、18,000 GB 小時的免費額度，4 核 / 24 GB 全月運行（31 天）是 2,976 OCPU 小時、17,856 GB 小時，剛好在額度內。既然符合規定，就決定升級。</p>
+        <p>升級不用刪機重建，用 OCI CLI 對既有主機下 resize 就好，IP、磁碟和資料都保留。麻煩的是容量：東京區常常回 <code>Out of host capacity</code>，所以我寫了一個小腳本每分鐘自動重試，遇到容量不足就等下一輪，遇到 limit、quota 這類錯誤就停。結果第 3 次嘗試就成功了，前後不到十分鐘。</p>
+        <p>resize 會重開機，這點要有心理準備：systemd 有 enable 的服務和設了 restart policy 的 Docker 容器會自己回來，但手動跑的程序和沒存檔的防火牆規則不會。我這次就碰到 VPN 的 8443 埠規則被重開機清空，補上之後記得用 <code>netfilter-persistent save</code> 存檔，下次重開機才不會再消失。</p>
+        <p>另外兩個小知識：AMD Micro 是另一份獨立額度（最多 2 台），不吃 A1 的小時數，兩台共用的只有 200 GB 磁碟和每月 10 TB 出站流量；home region 註冊時選定就不能改，家人各自註冊的話可以分散 region，例如東京、Phoenix、Frankfurt，剛好當不同地區的 VPN 出口。</p>
+        <p>現在這台就是 4 核 / 24 GB，磁碟合計 125 GB，用量都在免費額度內。</p>
 
         <h2 id="cost">其他雲端的費用</h2>
         <p>2026-11-13 的公開牌價（不是我的帳單）：USD、每月 730 小時、含 50 GB 磁碟、不含稅與 IP 費。沒有任何一家剛好是 2 核 12 GB ARM，只能比最接近的規格。費用通常由運算（按小時）、磁碟（按 GB 月）、出站流量組成，有些另收公有 IP。</p>
