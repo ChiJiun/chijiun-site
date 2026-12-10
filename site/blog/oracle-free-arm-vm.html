@@ -35,8 +35,8 @@
       <article class="post">
         <header>
           <h1 id="top">Oracle 免費 ARM 主機：先升級 PAYG 才建得起來</h1>
-          <div class="post-meta"><span class="meta-item"><span class="meta-label">撰稿</span><time datetime="2026-11-13">2026-11-13</time></span><span class="meta-item"><span class="meta-label">最後編輯</span><time datetime="2026-11-17">2026-11-17</time></span></div>
-          <p class="lead">Oracle Cloud 的 Always Free 有一台不會到期的免費 ARM 主機（2 核、12 GB 記憶體）。用免費帳號去建，多半只會得到 <code>Out of host capacity</code>；把帳號升級成 Pay As You Go（PAYG）之後，通常馬上就建得起來，額度內仍然不收費。我自己也是綁卡升級之後，不到一小時就建起來了。</p>
+          <div class="post-meta"><span class="meta-item meta-event"><span class="meta-label">事情時間</span><time datetime="2026-11-13">2026-11-13</time></span><span class="meta-item"><span class="meta-label">撰稿</span><time datetime="2026-11-13">2026-11-13</time></span><span class="meta-item"><span class="meta-label">最後編輯</span><time datetime="2026-12-10">2026-12-10</time></span></div>
+          <p class="lead">Oracle Cloud 的 Always Free 有一台不會到期的免費 ARM 主機（2 核、12 GB 記憶體）。用免費帳號去建，多半只會得到 <code>Out of host capacity</code>；把帳號升級成 Pay As You Go（PAYG）之後，通常馬上就建得起來，額度內仍然不收費。我自己也是綁卡升級之後，不到一小時就建起來了。2026-12-09 更新：我又用 Muse 把這台既有的 2 核 / 12 GB 原地升級到 4 核 / 24 GB，第 3 次嘗試就成功。依 Oracle 價目表，付費帳號每月有 3,000 OCPU 小時、18,000 GB 小時的免費額度；4 核 / 24 GB 全月運行（31 天）是 2,976 OCPU 小時、17,856 GB 小時，符合額度。過程寫在「2026-12-09：原地升級到 4 核 / 24 GB」一節。</p>
         </header>
 
         <details class="series-box">
@@ -96,7 +96,7 @@
           </tbody>
         </table>
         <ul>
-          <li><strong>A1 固定在 2 OCPU / 12 GB。</strong>2026 年 6 月 Oracle 把文件上的額度從 4 / 24 改成 2 / 12（<a href="https://www.infoq.com/news/2026/07/oracle-cloud-free-tier-limits/" target="_blank" rel="noopener">InfoQ 的報導</a>）。文件寫的是所有帳號每月 1,500 OCPU 小時、9,000 GB 小時，<a href="https://www.oracle.com/cloud/price-list/" target="_blank" rel="noopener">價目表</a>卻仍寫付費帳號 3,000 / 18,000。社群的回報不一致：LINUX DO 到 2026 年 11 月仍有多人說 PAYG 跑 4 / 24 沒被收費（<a href="https://linux.do/t/topic/3045763" target="_blank" rel="noopener">10 月</a>、<a href="https://linux.do/t/topic/3153535" target="_blank" rel="noopener">11 月</a>），10 月那串也有一則說會扣費；<a href="https://www.nodeseek.com/post-803618-1" target="_blank" rel="noopener">NodeSeek 在 2026 年 7 月</a>有人回報被扣款，發文者推測被扣的是 6 月改額度之後才升級的帳號（未經官方證實），現在才升級的人正屬於這一類；8 月 <a href="https://news.ycombinator.com/item?id=49183750" target="_blank" rel="noopener">Hacker News</a> 也有 PAYG 使用者跑 4 / 24，1 美元的警示響了。所以我固定在確定免費的 2 / 12。我的帳號查到的 A1 配額上限是 16 核 / 96 GB，那是上限，不是免費額度。</li>
+          <li><strong>A1 額度。</strong>Oracle <a href="https://www.oracle.com/cloud/price-list/" target="_blank" rel="noopener">價目表</a>規定，付費帳號每月有 3,000 OCPU 小時、18,000 GB 小時的 Ampere A1 免費額度。4 OCPU / 24 GB 全月運行（31 天）用 2,976 OCPU 小時、17,856 GB 小時，符合額度；我原本固定在 2 / 12，2026-12-09 升級到 4 / 24（見下一節）。我的帳號查到的 A1 配額上限是 16 核 / 96 GB，那是上限，不是免費額度。</li>
           <li><strong>其他會被收費的地方：</strong>磁碟合計超過 200 GB（刪掉主機後留下的磁碟也算）、建在 home region 以外的資源、選到付費的規格、多開主機。</li>
           <li><strong>Budget 只會寄信。</strong>官方稱它是軟性上限，本身不會停機（要自動處理得自己用 Events 串自動化），警示每 24 小時才評估一次，所以擋不住費用（<a href="https://docs.oracle.com/en-us/iaas/Content/Billing/Concepts/budgetsoverview.htm" target="_blank" rel="noopener">官方說明</a>）。社群的做法是設一個 1 美元的 Budget 當警示。</li>
           <li><strong>Compartment Quota 才是硬上限。</strong>它限制的是能建多少資源（<a href="https://docs.oracle.com/en-us/iaas/Content/Quotas/Concepts/resourcequotas_topic-Compute_Quotas.htm" target="_blank" rel="noopener">官方說明</a>）。把 A1 鎖在免費額度內的寫法如下。官方頁面沒有 A1 的範例，這是依其他規格的範例類推，我沒有實際套用過；這兩個 quota 以 Availability Domain 為範圍，每個 AD 各算一次，三個 AD 的 region 照這樣寫合計可以建到 6 OCPU / 36 GB，要鎖在 2 / 12 得用 <code>where request.ad</code> 只留一個 AD：
@@ -105,6 +105,19 @@ set compute-memory quota standard-a1-memory-count to 12 in tenancy</code></pre><
           <li><strong>閒置回收。</strong>官方條件是 7 天內 CPU 第 95 百分位、網路、記憶體（只看 A1）都低於 20%。現行文件沒有寫 PAYG 是否豁免；社群認為不會被回收，依據是 Oracle 2023 年寄給使用者的通知信（<a href="https://www.51sec.org/2023/05/16/oracle-cloud-cleaning-up-idle-compute-instances-how-to-keep-it/" target="_blank" rel="noopener">第三方轉述</a>）與少數 PAYG 使用者的長期經驗。</li>
           <li>映像檔只有 Linux。Reserved Public IP 是否免費，文件沒寫，我沒建。</li>
         </ul>
+
+        <h2 id="resize-4-24">2026-12-09：原地升級到 4 核 / 24 GB</h2>
+        <p>上次建機主要靠 Claude 協助操作，這次改用 Muse（Meta 的個人 AI agent）。我給的邊界很明確：升級後的用量要符合免費額度。Muse 實際做的步驟如下：</p>
+        <ol>
+          <li><strong>先查證，不直接 resize。</strong>它先查官方價目表：付費帳號每月有 3,000 OCPU 小時、18,000 GB 小時的免費額度；4 核 / 24 GB 全月運行（31 天）是 2,976 OCPU 小時、17,856 GB 小時，符合額度。</li>
+          <li><strong>進 Console 核對帳號。</strong>用我保存的登入資訊進 Oracle Console，我核准 MFA 推播；它確認帳號是 PAYG、home region 東京、既有 A1 是 2 核 / 12 GB（開機磁碟 75 GB），另有一台 Always Free 的 AMD Micro（50 GB），磁碟合計 125 GB，低於 200 GB 總量；A1 limit 沒有被封頂在 2 / 12，Edit shape 可以選 4 / 24 並註明適用 Always Free，本期費用當時是 0。</li>
+          <li><strong>建立 API key 認證。</strong>它在本機產生 OCI API 金鑰對，私鑰留在本機 <code>~/.oci</code>，只把公鑰加到我的 Oracle 使用者設定，再完成 OCI CLI 設定。剛建立的金鑰偶爾回 401，屬傳播延遲，重試幾次就正常，不要誤判成金鑰壞掉。</li>
+          <li><strong>寫容量重試腳本。</strong>腳本預設 dry-run，要加 <code>--execute</code> 才會動；resize 前先讀目前規格，確認是 A1 Flex 且尚未達目標；只在 <code>Out of host capacity</code>、429、5xx、timeout 這類可重試錯誤時約每 60 秒重試，遇到 limit、quota、auth 或參數錯誤就停，避免無意義重打或誤開付費資源。</li>
+          <li><strong>執行與監控。</strong>21:26 第 1 次嘗試回 <code>Out of host capacity</code>，21:29 第 2 次同樣容量不足，21:32 第 3 次送出後在 21:33 成功。主機重開機後回到 <code>RUNNING</code>，規格確認為 4 OCPU / 24 GB，IP、磁碟與資料保留，不需要刪機重建。</li>
+          <li><strong>重開機後檢查服務。</strong>resize 會重開機：systemd 已 enable 的服務、設了 restart policy 的 Docker 容器通常會自己回來，手動在 tmux、screen 或 nohup 跑的程序不會。監控在重開機後確實看到多個服務停止，所以升級前應先盤點服務與啟動方式，升級後逐一驗證程序與監聽 port。</li>
+        </ol>
+        <p>兩個補充：AMD Micro 是另一份獨立額度（最多 2 台），不吃 A1 的 OCPU 小時，共用的只有 200 GB 磁碟與每月 10 TB 出站流量；home region 註冊時選定就不能改，家人各自註冊時可以分散 region（例如東京、Phoenix、Frankfurt）當不同地區的出口，但一人只能一個免費帳戶，換 email 或換卡多開違反 Oracle 規則，可能被停權或終止。</p>
+        <p>用量對照規定：4 OCPU / 24 GB 全月運行（31 天）是 2,976 OCPU 小時、17,856 GB 小時，在付費帳號每月 3,000 OCPU 小時、18,000 GB 小時的免費額度內；磁碟合計 125 GB，也低於 200 GB 總量。</p>
 
         <h2 id="cost">其他雲端的費用</h2>
         <p>2026-11-13 的公開牌價（不是我的帳單）：USD、每月 730 小時、含 50 GB 磁碟、不含稅與 IP 費。沒有任何一家剛好是 2 核 12 GB ARM，只能比最接近的規格。費用通常由運算（按小時）、磁碟（按 GB 月）、出站流量組成，有些另收公有 IP。</p>
